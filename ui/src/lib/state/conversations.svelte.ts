@@ -32,6 +32,21 @@ export function filesChanged(items: Item[]): string[] {
 }
 
 const ACTIVE = new Set(["running", "pending"]);
+/** Streamed output kept per item: the newest part, like a terminal (the
+ *  host keeps the same). */
+const OUTPUT_TAIL = 64 * 1024;
+
+export function appendTail(out: string, chunk: string): string {
+	const s = out + chunk;
+	if (s.length <= OUTPUT_TAIL + OUTPUT_TAIL / 4) return s;
+	let cut = s.length - OUTPUT_TAIL;
+	const nl = s.indexOf("\n", cut);
+	if (nl >= 0 && nl - cut < 1024) cut = nl + 1;
+	return s.slice(cut);
+}
+
+/** Kinds whose status feeds `pendingItem` / `activeTool`. */
+const WATCHED = new Set<Item["kind"]>(["permission", "question", "tool", "command", "fileChange"]);
 function statusOf(it: Item | undefined): string | undefined {
 	if (!it) return undefined;
 	if (it.kind === "assistant" || it.kind === "reasoning") return it.streaming ? "running" : "done";
@@ -100,9 +115,14 @@ export class Conversation {
 		if (spec.sessionId) this.session = { sessionId: spec.sessionId };
 	}
 
-	get pendingPermissions(): number {
-		return this.items.filter((i) => (i.kind === "permission" || i.kind === "question") && i.status === "pending").length;
-	}
+	/** Approvals and questions waiting for an answer. Kept up to date per
+	 *  batch (not derived from `items`), so the sidebar, tab strip and badges
+	 *  don't rescan every conversation on each streamed token. */
+	pendingPermissions = $state(0);
+	/** The newest pending approval or question. */
+	pendingItem = $state.raw<Extract<Item, { kind: "permission" | "question" }> | undefined>(undefined);
+	/** The tool call running now (main thread first). */
+	activeTool = $state.raw<Item | undefined>(undefined);
 
 	/** The task a tool call started (Agent, Bash in background, Workflow). */
 	taskFor(toolUseId: string): TaskInfo | undefined {
@@ -124,6 +144,52 @@ export class Conversation {
 		if (at < 0) return;
 		this.items = this.items.slice(0, at);
 		this.reindex();
+		this.rescan();
+	}
+
+	/** Items being changed by the current batch: copied once per batch, not
+	 *  once per event, and published to `items` by `commit()`. */
+	private batchItems: Item[] | null = null;
+	/** The batch changed an approval, question or a tool's status. */
+	private touched = false;
+
+	private get cur(): Item[] {
+		return this.batchItems ?? this.items;
+	}
+
+	/** Recompute `pendingItem`, `activeTool` and `pendingPermissions`. */
+	private rescan() {
+		let pending: Extract<Item, { kind: "permission" | "question" }> | undefined;
+		let count = 0;
+		let tool: Item | undefined;
+		let nested: Item | undefined;
+		const items = this.items;
+		for (let i = items.length - 1; i >= 0; i--) {
+			const it = items[i];
+			if ((it.kind === "permission" || it.kind === "question") && it.status === "pending") {
+				count++;
+				pending ??= it;
+			} else if (!tool && (it.kind === "tool" || it.kind === "command" || it.kind === "fileChange") && (it.status === "running" || it.status === "pending")) {
+				if (it.kind === "tool" && it.parent) nested ??= it;
+				else tool = it;
+			}
+		}
+		this.pendingPermissions = count;
+		this.pendingItem = pending;
+		this.activeTool = tool ?? nested;
+	}
+
+	/** Publish the batch's changes (see `apply`). */
+	commit() {
+		if (this.batchItems) {
+			this.items = this.batchItems;
+			this.batchItems = null;
+		}
+		if (this.touched) {
+			this.touched = false;
+			this.rescan();
+		}
+		this.updateBadge();
 	}
 
 	private reindex() {
@@ -162,13 +228,14 @@ export class Conversation {
 	private upsert(item: Item) {
 		if (item.kind === "reasoning") this.timeThinking(item.id, item.streaming);
 		const at = this.index.get(item.id);
-		this.track(item, at === undefined ? undefined : this.items[at]);
-		const next = this.items.slice();
+		const prev = at === undefined ? undefined : this.cur[at];
+		this.track(item, prev);
+		if (WATCHED.has(item.kind) && (!prev || statusOf(prev) !== statusOf(item))) this.touched = true;
+		const next = (this.batchItems ??= this.items.slice());
 		if (at === undefined) {
 			this.index.set(item.id, next.length);
 			next.push(item);
 		} else next[at] = item;
-		this.items = next;
 	}
 
 	/** When each live reasoning item started and stopped (ms); not reactive. */
@@ -186,8 +253,16 @@ export class Conversation {
 		return t?.end !== undefined ? t.end - t.start : null;
 	}
 
-	apply(ev: ConvEvent) {
+	/** Apply one event. With `commit` false the change stays in the batch
+	 *  copy until `commit()` (one array copy and one badge update per
+	 *  batch instead of per event). */
+	apply(ev: ConvEvent, commit = true) {
 		this.lastActivity = Date.now();
+		this.applyOne(ev);
+		if (commit) this.commit();
+	}
+
+	private applyOne(ev: ConvEvent) {
 		switch (ev.type) {
 			case "item":
 				this.upsert(ev.item);
@@ -195,7 +270,7 @@ export class Conversation {
 			case "blocks": {
 				const at = this.index.get(ev.id);
 				if (at === undefined) break;
-				const it = this.items[at];
+				const it = this.cur[at];
 				if (it.kind !== "assistant" && it.kind !== "reasoning" && it.kind !== "user") break;
 				this.upsert({ ...it, blocks: [...it.blocks.slice(0, ev.from), ...ev.blocks] } as Item);
 				break;
@@ -203,16 +278,16 @@ export class Conversation {
 			case "output": {
 				const at = this.index.get(ev.id);
 				if (at === undefined) break;
-				const it = this.items[at];
-				if (it.kind === "command") this.upsert({ ...it, output: it.output + ev.chunk });
-				else if (it.kind === "tool") this.upsert({ ...it, output: (it.output ?? "") + ev.chunk });
+				const it = this.cur[at];
+				if (it.kind === "command") this.upsert({ ...it, output: appendTail(it.output, ev.chunk) });
+				else if (it.kind === "tool") this.upsert({ ...it, output: appendTail(it.output ?? "", ev.chunk) });
 				break;
 			}
 			case "turn":
 				if (this.turn === "idle" && ev.state !== "idle") {
 					this.turnStartedAt = Date.now();
 					this.turnTokens = 0;
-					this.turnFrom = this.items.length;
+					this.turnFrom = this.cur.length;
 					this.costAtStart = this.session.costUsd ?? 0;
 				}
 				this.turn = ev.state;
@@ -247,8 +322,10 @@ export class Conversation {
 				this.limits = { ...this.limits, ...ev.limits };
 				break;
 			case "reset":
+				this.batchItems = null;
 				this.items = ev.items;
 				this.reindex();
+				this.touched = true;
 				if (ev.items.length === 0) this.tasks = {};
 				break;
 			case "exited": {
@@ -265,11 +342,10 @@ export class Conversation {
 			case "notice":
 				break;
 		}
-		this.updateBadge();
 	}
 
 	private finishTurn(ev: Extract<ConvEvent, { type: "turnDone" }>) {
-		const turnItems = this.items.slice(this.turnFrom);
+		const turnItems = this.cur.slice(this.turnFrom);
 		// Same anchor as the view: the last row of the turn on the main thread.
 		const anchor = [...groupItems(turnItems).main].reverse().find((i) => i.kind !== "user");
 		const cost = this.session.costUsd;

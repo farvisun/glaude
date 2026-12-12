@@ -65,24 +65,12 @@ export function toolStep(it: Item): string {
 
 /** The pending approval or question, if any. */
 export function pendingOf(conv: Conversation): Extract<Item, { kind: "permission" | "question" }> | undefined {
-	for (let i = conv.items.length - 1; i >= 0; i--) {
-		const it = conv.items[i];
-		if ((it.kind === "permission" || it.kind === "question") && it.status === "pending") return it;
-	}
-	return undefined;
+	return conv.pendingItem;
 }
 
 /** The tool call running now (main thread first). */
 export function currentTool(conv: Conversation): Item | undefined {
-	let nested: Item | undefined;
-	for (let i = conv.items.length - 1; i >= 0; i--) {
-		const it = conv.items[i];
-		if ((it.kind === "tool" || it.kind === "command" || it.kind === "fileChange") && (it.status === "running" || it.status === "pending")) {
-			if (it.kind === "tool" && it.parent) nested ??= it;
-			else return it;
-		}
-	}
-	return nested;
+	return conv.activeTool;
 }
 
 export function waitingText(it: Extract<Item, { kind: "permission" | "question" }>): string {

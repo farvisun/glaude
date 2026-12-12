@@ -20,7 +20,7 @@
 	import Quote from "@lucide/svelte/icons/quote";
 	import { hitOf, markPaths } from "$lib/state/paths";
 	import { pathActions } from "$lib/state/open";
-	import { groupRuns, lastId } from "$lib/state/runs";
+	import { groupRuns, lastId, shareRows, type Row } from "$lib/state/runs";
 	import { plainText } from "$lib/state/activity";
 	import { findMatches, highlight } from "$lib/state/find";
 	import { blocksText } from "$lib/state/sessions";
@@ -264,6 +264,15 @@
 		if (!firstId || !main.some((x) => x.id === firstId)) firstId = main[Math.max(0, main.length - FIRST_ROWS)].id;
 	});
 
+	// While following the newest rows, drop old ones again so a long session
+	// does not end up fully in the DOM (scrolling up adds them back).
+	const MAX_ROWS = FIRST_ROWS + 2 * MORE_ROWS;
+	$effect(() => {
+		const main = view.main;
+		if (!atBottom || growing || main.length - startIdx <= MAX_ROWS) return;
+		firstId = main[main.length - FIRST_ROWS].id;
+	});
+
 	async function showEarlier() {
 		if (growing || !scroller || startIdx === 0) return;
 		growing = true;
@@ -281,7 +290,8 @@
 	const taskOf = (it: Item) => (it.kind === "tool" && conv ? conv.taskFor(it.id) : undefined);
 
 	// Rows: consecutive tool calls fold into one (Settings → Conversations).
-	const rows = $derived(groupRuns(shown, { compact: prefs.compactTools, hasTask: (id) => !!conv?.taskFor(id) }));
+	let prevRows: Row[] = [];
+	const rows = $derived.by(() => (prevRows = shareRows(prevRows, groupRuns(shown, { compact: prefs.compactTools, hasTask: (id) => !!conv?.taskFor(id) }))));
 	const rowOf = $derived.by(() => {
 		const m = new Map<string, string>();
 		for (const r of rows) {

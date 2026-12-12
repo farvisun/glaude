@@ -201,13 +201,14 @@ export function hostLost() {
 function onBatch(conv: Conversation, batch: ConvEvent[]) {
 	for (const ev of batch) {
 		const prevSid = conv.session.sessionId;
-		conv.apply(ev);
+		conv.apply(ev, false);
 		if (ev.type === "session" && ev.info.sessionId && ev.info.sessionId !== prevSid) saveConv(conv);
 		if (ev.type === "notice") {
 			if (ev.level === "error") showError(conv.provider === "claude" ? "Claude stopped" : "Codex stopped", ev.text);
 			else if (ev.level === "warning") toast.warning(ev.text);
 			else toast(ev.text);
 		} else if (ev.type === "turnDone") {
+			conv.commit();
 			// A usage limit shows as a banner with "Resume at reset" instead.
 			if (ev.error && !/usage limit|limit reached|rate limit/i.test(ev.error)) showError("The turn ended with an error", ev.error);
 			history.refreshSoon();
@@ -220,6 +221,7 @@ function onBatch(conv: Conversation, batch: ConvEvent[]) {
 			notifyPermission(conv, "question");
 		}
 	}
+	conv.commit();
 	if (conv.loading && batch.some((e) => e.type === "reset" || e.type === "session")) conv.loading = false;
 }
 

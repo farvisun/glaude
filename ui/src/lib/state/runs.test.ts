@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Item } from "$lib/types";
-import { groupRuns, runSummary, editedFiles, failures } from "./runs";
+import { groupRuns, runSummary, editedFiles, failures, shareRows } from "./runs";
 
 const tool = (id: string, name: string, title: string, extra: Partial<Extract<Item, { kind: "tool" }>> = {}): Item => ({
 	kind: "tool",
@@ -56,5 +56,24 @@ describe("runSummary", () => {
 			{ kind: "command", id: "2", command: "false", cwd: "/", status: "done", output: "", exitCode: 1 },
 		];
 		expect(failures(items)).toBe(2);
+	});
+});
+
+describe("shareRows", () => {
+	it("keeps unchanged rows and replaces changed ones", () => {
+		const t1 = tool("t1", "Read", "a.ts");
+		const t2 = tool("t2", "Bash", "ls");
+		const a = say("a1");
+		const first = groupRuns([t1, t2, a], { compact: true, hasTask: none });
+		const same = shareRows(first, groupRuns([t1, t2, a], { compact: true, hasTask: none }));
+		expect(same[0]).toBe(first[0]);
+		expect(same[1]).toBe(first[1]);
+		const a2 = { ...a };
+		const changed = shareRows(first, groupRuns([t1, t2, a2], { compact: true, hasTask: none }));
+		expect(changed[0]).toBe(first[0]);
+		expect(changed[1]).not.toBe(first[1]);
+		const t2b = { ...t2, status: "error" as const };
+		const grown = shareRows(first, groupRuns([t1, t2b, a], { compact: true, hasTask: none }));
+		expect(grown[0]).not.toBe(first[0]);
 	});
 });

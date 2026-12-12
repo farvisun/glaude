@@ -40,6 +40,21 @@ export function groupRuns(items: Item[], opts: { compact: boolean; hasTask: (id:
 	return rows;
 }
 
+/** `next` with each row that did not change replaced by the same row object
+ *  from `prev`, so components given an unchanged row don't recompute while
+ *  other rows stream. */
+export function shareRows(prev: Row[], next: Row[]): Row[] {
+	if (!prev.length) return next;
+	const byId = new Map(prev.map((r) => [r.id, r]));
+	return next.map((r) => {
+		const p = byId.get(r.id);
+		if (!p || p.kind !== r.kind) return r;
+		if (r.kind === "item") return (p as typeof r).item === r.item ? p : r;
+		const pi = (p as typeof r).items;
+		return pi.length === r.items.length && pi.every((it, i) => it === r.items[i]) ? p : r;
+	});
+}
+
 export const lastId = (row: Row) => (row.kind === "run" ? row.items[row.items.length - 1].id : row.id);
 
 type Kind = "read" | "edit" | "run" | "search" | "web" | "other";
