@@ -194,6 +194,23 @@ pub async fn conv_set_model(
 }
 
 #[tauri::command]
+pub async fn conv_set_effort(
+    app: AppHandle,
+    host: State<'_, HostState>,
+    conv_id: String,
+    effort: String,
+) -> Result<(), String> {
+    call(
+        &app,
+        &host,
+        "set_effort",
+        json!({"convId": conv_id, "value": effort}),
+    )
+    .await
+    .map(|_| ())
+}
+
+#[tauri::command]
 pub async fn conv_close(
     app: AppHandle,
     host: State<'_, HostState>,

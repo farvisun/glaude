@@ -717,6 +717,17 @@ impl CodexThread {
         }]);
     }
 
+    /// Reasoning effort for the next turns.
+    pub fn set_effort(&self, effort: &str) {
+        self.overrides.lock().effort = Some(effort.to_string());
+        self.emit(vec![ConvEvent::Session {
+            info: SessionInfo {
+                effort: Some(effort.to_string()),
+                ..Default::default()
+            },
+        }]);
+    }
+
     pub fn close(&self) {
         self.server.routes.lock().remove(&self.thread_id);
         let _ = self.server.writer.send(

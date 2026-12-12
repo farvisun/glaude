@@ -144,6 +144,7 @@ pub fn run() {
             conv::conv_permission,
             conv::conv_set_mode,
             conv::conv_set_model,
+            conv::conv_set_effort,
             conv::conv_close,
             conv::conv_control,
             conv::conv_answer_question,

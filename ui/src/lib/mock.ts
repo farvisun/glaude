@@ -873,6 +873,10 @@ export const mockBackend: Record<string, (args: Record<string, unknown>) => unkn
 		chans.get(args.convId as string)?.push([{ type: "session", info: { model: args.model as string } }]);
 		return null;
 	},
+	conv_set_effort: async (args) => {
+		chans.get(args.convId as string)?.push([{ type: "session", info: { effort: args.effort as string } }]);
+		return null;
+	},
 	conv_close: async (args) => {
 		chans.delete(args.convId as string);
 		return null;

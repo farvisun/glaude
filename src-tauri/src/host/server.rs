@@ -739,6 +739,20 @@ impl Host {
                 }
                 Ok(Value::Null)
             }
+            "set_effort" => {
+                let conv = self.conv(conv_id)?;
+                let v = str_param(&p, "value")?;
+                // Kept in the spec too, so a session restarted after idling
+                // starts with it.
+                conv.spec.lock().effort = Some(v.into());
+                if let Some(a) = conv.agent() {
+                    match &*a {
+                        Agent::Claude(s) => s.set_effort(v),
+                        Agent::Codex(t) => t.set_effort(v),
+                    }
+                }
+                Ok(Value::Null)
+            }
             "control" => {
                 let req = p.get("request").cloned().unwrap_or_default();
                 let sub = req.get("subtype").and_then(Value::as_str).unwrap_or("");

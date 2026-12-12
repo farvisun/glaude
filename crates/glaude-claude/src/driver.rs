@@ -402,6 +402,22 @@ impl ClaudeSession {
         }]);
     }
 
+    /// Reasoning effort for the rest of the session (a flag-settings overlay,
+    /// the same layer `--effort` sets at launch).
+    pub fn set_effort(&self, effort: &str) {
+        let req = self.translator.lock().control(
+            "effort",
+            json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}}),
+        );
+        self.write(&req);
+        (self.sink)(vec![ConvEvent::Session {
+            info: SessionInfo {
+                effort: Some(effort.to_string()),
+                ..Default::default()
+            },
+        }]);
+    }
+
     pub fn close(&self) {
         if let Some(k) = self.kill.lock().take() {
             let _ = k.send(());

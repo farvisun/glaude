@@ -652,6 +652,13 @@ export const convActions = {
 			showError("Could not change the model", e);
 		}
 	},
+	async setEffort(conv: Conversation, effort: string) {
+		try {
+			await call("conv_set_effort", { convId: conv.id, effort });
+		} catch (e) {
+			showError("Could not change the effort", e);
+		}
+	},
 	async pickFiles(): Promise<Attachment[]> {
 		try {
 			return await call<Attachment[]>("pick_files");
