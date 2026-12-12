@@ -42,8 +42,23 @@
 
 	onMount(() => {
 		history.refresh();
-		const t = setInterval(() => history.refresh(), 60_000);
-		return () => clearInterval(t);
+		// Hidden window: nothing to show; catch up when it comes back.
+		let stale = false;
+		const t = setInterval(() => {
+			if (document.hidden) stale = true;
+			else history.refresh();
+		}, 60_000);
+		const onShow = () => {
+			if (!document.hidden && stale) {
+				stale = false;
+				history.refresh();
+			}
+		};
+		document.addEventListener("visibilitychange", onShow);
+		return () => {
+			clearInterval(t);
+			document.removeEventListener("visibilitychange", onShow);
+		};
 	});
 </script>
 

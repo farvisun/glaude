@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { clock } from "$lib/state/clock.svelte";
 	import type { Conversation } from "$lib/state/conversations.svelte";
 	import type { Item, PlanStep, TurnState } from "$lib/types";
 	import PlanCard from "./PlanCard.svelte";
@@ -22,12 +23,9 @@
 
 	let { conv }: { conv: Conversation } = $props();
 
-	let now = $state(Date.now());
+	// Elapsed time: the shared one-second clock while a turn runs.
 	$effect(() => {
-		if (!conv.turnStartedAt) return;
-		now = Date.now();
-		const t = setInterval(() => (now = Date.now()), 500);
-		return () => clearInterval(t);
+		if (conv.turnStartedAt) return clock.subscribe();
 	});
 
 	const stateLabel: Record<TurnState, string> = {
@@ -102,7 +100,7 @@
 	}
 
 	const sparkColor = $derived(conv.provider === "codex" ? "var(--codex)" : "var(--claude)");
-	const elapsed = $derived(conv.turnStartedAt ? Math.max(0, now - conv.turnStartedAt) : null);
+	const elapsed = $derived(conv.turnStartedAt ? Math.max(0, clock.now - conv.turnStartedAt) : null);
 </script>
 
 <div class="scrollbar-thin flex h-full w-full flex-col gap-5 overflow-y-auto px-3 py-3 text-[13px]">

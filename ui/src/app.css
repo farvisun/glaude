@@ -690,3 +690,11 @@
 	background-color: var(--attention);
 	color: var(--background);
 }
+
+/* Window hidden or minimized: hold every animation (spinners, shimmer,
+   sparks) so a backgrounded app costs no CPU or GPU (see main.ts). */
+html.paused *,
+html.paused *::before,
+html.paused *::after {
+	animation-play-state: paused !important;
+}

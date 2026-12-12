@@ -13,6 +13,11 @@ import { inTauri } from "$lib/ipc";
 
 const app = mount(App, { target: document.getElementById("app")! });
 
+// Hidden window: pause CSS animations (app.css) until it is shown again.
+const syncHidden = () => document.documentElement.classList.toggle("paused", document.hidden);
+document.addEventListener("visibilitychange", syncHidden);
+syncHidden();
+
 // Browser-only helper so previews and Playwright can open the scripted
 // demo session without a real agent.
 if (!inTauri && import.meta.env.DEV) {

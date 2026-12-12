@@ -2,7 +2,7 @@
 	// A subagent (Agent/Task tool call) as one card: type, description, live
 	// status, usage, the latest activity and, expanded, its own steps and report.
 	import type { Item, TaskInfo } from "$lib/types";
-	import { ticker } from "$lib/state/ticker.svelte";
+	import { clock } from "$lib/state/clock.svelte";
 	import { fmtDuration, fmtTokens } from "$lib/format";
 	import Blocks from "./Blocks.svelte";
 	import ToolCard from "./ToolCard.svelte";
@@ -36,10 +36,10 @@
 	const running = $derived(status === "running" || status === "pending");
 
 	$effect(() => {
-		if (running) return ticker.subscribe();
+		if (running) return clock.subscribe();
 	});
 	const elapsed = $derived.by(() => {
-		void ticker.frame;
+		void clock.now;
 		if (task?.usage?.durationMs && !running) return task.usage.durationMs;
 		if (task?.startedAt) return (task.endedAt ?? Date.now()) - task.startedAt;
 		return null;

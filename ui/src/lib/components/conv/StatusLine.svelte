@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { clock } from "$lib/state/clock.svelte";
 	import Layers from "@lucide/svelte/icons/layers";
 	import { ui } from "$lib/state/ui.svelte";
 	import type { Conversation } from "$lib/state/conversations.svelte";
@@ -39,18 +40,15 @@
 		scriptLine?: string | null;
 	} = $props();
 
-	let now = $state(Date.now());
+	// Elapsed time: the shared one-second clock while a turn runs.
 	$effect(() => {
-		if (!conv.turnStartedAt) return;
-		now = Date.now();
-		const t = setInterval(() => (now = Date.now()), 1000);
-		return () => clearInterval(t);
+		if (conv.turnStartedAt) return clock.subscribe();
 	});
 
 	const s = $derived(conv.session);
 	const ctxPct = $derived(s.contextUsed != null && s.contextWindow ? Math.round((s.contextUsed / s.contextWindow) * 100) : null);
 	const modeLabel = $derived(modes.find((m) => m.value === s.permissionMode)?.label ?? s.permissionMode ?? "");
-	const elapsed = $derived(conv.turnStartedAt ? Math.max(0, now - conv.turnStartedAt) : conv.lastTurnMs);
+	const elapsed = $derived(conv.turnStartedAt ? Math.max(0, clock.now - conv.turnStartedAt) : conv.lastTurnMs);
 
 	// Efforts the current model takes (from the session's model list), else
 	// the provider's usual ones.

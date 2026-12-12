@@ -9,14 +9,28 @@ class Clock {
 	subscribe(): () => void {
 		this.users++;
 		this.now = Date.now();
-		if (!this.timer) this.timer = setInterval(() => (this.now = Date.now()), 1000);
+		this.sync();
 		return () => {
 			this.users--;
-			if (this.users === 0 && this.timer) {
-				clearInterval(this.timer);
-				this.timer = null;
-			}
+			this.sync();
 		};
+	}
+
+	/** Tick while someone shows a live time and the window can be seen (a
+	 *  hidden or minimized window has nothing to update). */
+	private sync() {
+		const want = this.users > 0 && !(typeof document !== "undefined" && document.hidden);
+		if (want && !this.timer) {
+			this.now = Date.now();
+			this.timer = setInterval(() => (this.now = Date.now()), 1000);
+		} else if (!want && this.timer) {
+			clearInterval(this.timer);
+			this.timer = null;
+		}
+	}
+
+	constructor() {
+		if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => this.sync());
 	}
 }
 

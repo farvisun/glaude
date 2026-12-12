@@ -2,7 +2,7 @@
 	// The working line under the conversation, Claude Code style:
 	//   ✻ Pondering… (12s · esc to interrupt)
 	import type { Conversation } from "$lib/state/conversations.svelte";
-	import { ticker } from "$lib/state/ticker.svelte";
+	import { clock } from "$lib/state/clock.svelte";
 	import { fmtDuration, fmtTokens } from "$lib/format";
 	import Spark from "./Spark.svelte";
 	import Shimmer from "./Shimmer.svelte";
@@ -33,9 +33,9 @@
 		}
 	});
 
-	$effect(() => ticker.subscribe());
+	$effect(() => clock.subscribe());
 	const elapsed = $derived.by(() => {
-		void ticker.frame;
+		void clock.now;
 		return conv.turnStartedAt ? Math.max(0, Date.now() - conv.turnStartedAt) : null;
 	});
 

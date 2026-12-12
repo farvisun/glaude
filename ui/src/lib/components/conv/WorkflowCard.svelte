@@ -2,7 +2,7 @@
 	// A Workflow run: phases with their agents, each with live state, model,
 	// tokens and what it is doing or returned. Stop while running.
 	import type { Item, TaskInfo, WorkflowAgent } from "$lib/types";
-	import { ticker } from "$lib/state/ticker.svelte";
+	import { clock } from "$lib/state/clock.svelte";
 	import { fmtDuration, fmtTokens } from "$lib/format";
 	import TaskStatus from "./TaskStatus.svelte";
 	import Workflow from "@lucide/svelte/icons/workflow";
@@ -37,10 +37,10 @@
 	});
 
 	$effect(() => {
-		if (running) return ticker.subscribe();
+		if (running) return clock.subscribe();
 	});
 	const elapsed = $derived.by(() => {
-		void ticker.frame;
+		void clock.now;
 		if (!task) return null;
 		if (!running && task.usage?.durationMs) return task.usage.durationMs;
 		return (task.endedAt ?? Date.now()) - task.startedAt;
