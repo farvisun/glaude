@@ -41,6 +41,8 @@ pub struct CodexServer {
     alive: Mutex<bool>,
     kill: Mutex<Option<oneshot::Sender<()>>>,
     last_limits: Mutex<Option<Limits>>,
+    /// Last request or thread activity, for the pool's idle stop.
+    last_used: Mutex<std::time::Instant>,
 }
 
 impl CodexServer {
@@ -92,6 +94,7 @@ impl CodexServer {
             alive: Mutex::new(true),
             kill: Mutex::new(Some(kill_tx)),
             last_limits: Mutex::new(None),
+            last_used: Mutex::new(std::time::Instant::now()),
         });
 
         // Reader.
@@ -198,6 +201,7 @@ impl CodexServer {
         if !self.is_alive() {
             return Err(anyhow!("Codex app-server is not running"));
         }
+        *self.last_used.lock() = std::time::Instant::now();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().insert(id, tx);
@@ -769,6 +773,7 @@ impl CodexThread {
 
     pub fn close(&self) {
         self.server.routes.lock().remove(&self.thread_id);
+        *self.server.last_used.lock() = std::time::Instant::now();
         let _ = self.server.writer.send(
             serde_json::to_string(&json!({"id": 0u64, "method": "thread/unsubscribe", "params": {"threadId": self.thread_id}}))
                 .unwrap_or_default(),
@@ -784,14 +789,19 @@ impl CodexThread {
 /// every thread of an account that goes out the same way.
 #[derive(Default)]
 pub struct Pool {
-    servers: tokio::sync::Mutex<HashMap<ServerKey, Arc<CodexServer>>>,
+    servers: Arc<tokio::sync::Mutex<HashMap<ServerKey, Arc<CodexServer>>>>,
+    reaper: std::sync::OnceLock<()>,
 }
+
+/// An app-server with no open thread stops after this long unused.
+const SERVER_IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// CODEX_HOME and the proxy the app-server goes out through.
 type ServerKey = (PathBuf, Option<ProxyEnv>);
 
 impl Pool {
     pub async fn get(&self, home: &Path, proxy: Option<&ProxyEnv>) -> Result<Arc<CodexServer>> {
+        self.start_reaper();
         let key = (home.to_path_buf(), proxy.cloned());
         let mut map = self.servers.lock().await;
         if let Some(s) = map.get(&key).filter(|s| s.is_alive()) {
@@ -810,6 +820,31 @@ impl Pool {
             .iter()
             .find(|((h, _), s)| h == home && s.is_alive())
             .map(|(_, s)| s.clone())
+    }
+
+    /// Stop app-servers that carry no thread and were not used for
+    /// `SERVER_IDLE` (e.g. one started only to list past threads).
+    fn start_reaper(&self) {
+        self.reaper.get_or_init(|| {
+            let servers = Arc::downgrade(&self.servers);
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(60));
+                loop {
+                    tick.tick().await;
+                    let Some(servers) = servers.upgrade() else {
+                        break;
+                    };
+                    servers.lock().await.retain(|_, s| {
+                        let idle = s.routes.lock().is_empty()
+                            && s.last_used.lock().elapsed() > SERVER_IDLE;
+                        if idle || !s.is_alive() {
+                            s.shutdown();
+                        }
+                        !idle && s.is_alive()
+                    });
+                }
+            });
+        });
     }
 
     pub async fn shutdown_all(&self) {

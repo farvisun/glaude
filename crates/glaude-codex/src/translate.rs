@@ -392,7 +392,12 @@ impl Translator {
                         .map(|c| c as i32),
                     duration_ms: u(item, "durationMs"),
                 };
-                self.commands.insert(id, cmd.clone());
+                // Only running commands need their output kept here.
+                if completed {
+                    self.commands.remove(&id);
+                } else {
+                    self.commands.insert(id, cmd.clone());
+                }
                 out.push(ConvEvent::Item { item: cmd });
                 if !completed {
                     self.set_turn(&mut out, TurnState::Tool, Some(command));
@@ -400,7 +405,12 @@ impl Translator {
             }
             "fileChange" => {
                 let diffs = file_diffs(item, &self.cwd);
-                self.file_changes.insert(id.clone(), diffs.clone());
+                // Kept for an approval request, which comes before completion.
+                if completed {
+                    self.file_changes.remove(&id);
+                } else {
+                    self.file_changes.insert(id.clone(), diffs.clone());
+                }
                 out.push(ConvEvent::Item {
                     item: Item::FileChange {
                         id,
@@ -592,7 +602,9 @@ impl Translator {
                 let id = s(p, "itemId").unwrap_or("").to_string();
                 let chunk = s(p, "delta").unwrap_or("").to_string();
                 if let Some(Item::Command { output, .. }) = self.commands.get_mut(&id) {
-                    output.push_str(&chunk);
+                    if output.len() < MAX_OUTPUT {
+                        output.push_str(&chunk);
+                    }
                 }
                 out.push(ConvEvent::Output { id, chunk });
             }

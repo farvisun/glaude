@@ -19,6 +19,8 @@ use crate::tools;
 
 /// Tool output kept for display; the full output stays in the transcript.
 const MAX_OUTPUT: usize = 64 * 1024;
+/// Finished tools remembered for late updates (see `prune_tools`).
+const KEEP_FINISHED_TOOLS: usize = 200;
 
 #[derive(Default)]
 pub struct Output {
@@ -98,6 +100,8 @@ pub struct Translator {
     /// Final assistant text per item id (for rendering final blocks once).
     finalized: HashSet<String>,
     tools: HashMap<String, ToolState>,
+    /// Finished tools, oldest first, so `tools` can drop old ones.
+    finished_tools: VecDeque<String>,
     perms: HashMap<String, PermState>,
     sent_uuids: HashSet<String>,
     turn: TurnState,
@@ -158,6 +162,7 @@ impl Translator {
             unconfirmed: HashMap::new(),
             finalized: HashSet::new(),
             tools: HashMap::new(),
+            finished_tools: VecDeque::new(),
             perms: HashMap::new(),
             sent_uuids: HashSet::new(),
             turn: TurnState::Idle,
@@ -667,6 +672,25 @@ impl Translator {
         }
     }
 
+    /// Forget the oldest finished tools beyond `KEEP_FINISHED_TOOLS`: their
+    /// items are already sent, and each can hold a whole file (Write input,
+    /// diffs) and 64 KB of output. Agent tools stay: a background agent's
+    /// result arrives long after its call returns.
+    fn prune_tools(&mut self) {
+        while self.finished_tools.len() > KEEP_FINISHED_TOOLS {
+            let Some(id) = self.finished_tools.pop_front() else {
+                break;
+            };
+            let drop = self.tools.get(&id).is_some_and(|t| {
+                !matches!(t.status, Status::Running | Status::Pending)
+                    && !matches!(t.name.as_str(), "Task" | "Agent")
+            });
+            if drop {
+                self.tools.remove(&id);
+            }
+        }
+    }
+
     /// Streamed text is waiting for a (throttled) render.
     pub fn has_pending_render(&self) -> bool {
         self.blocks.values().any(|b| b.renderer.is_dirty())
@@ -837,6 +861,7 @@ impl Translator {
                             };
                         }
                         t.output = Some(text);
+                        self.finished_tools.push_back(id.clone());
                         // A Write to a file that did not exist: the result tells us.
                         if t.name == "Write" {
                             if let Some(r) = tool_use_result {
@@ -1153,6 +1178,7 @@ impl Translator {
     }
 
     fn on_result(&mut self, v: &Value, out: &mut Output) {
+        self.prune_tools();
         if let Some(mu) = v.get("modelUsage").and_then(Value::as_object) {
             if let Some(w) = mu
                 .values()
