@@ -5,6 +5,8 @@ mod files;
 mod git;
 pub mod host;
 mod menu;
+#[cfg(test)]
+mod perf_bench;
 mod proxy;
 mod pty;
 mod search;

@@ -567,7 +567,24 @@ async function demoLong(ch: Chan) {
 	ch.push([{ type: "reset", items: longItems(150) }]);
 }
 
+// Perf runs (scripts/perf/ui-bench.mjs): replay host batches recorded by the
+// Rust bench, one batch per host flush (24 ms).
+async function demoReplay(ch: Chan) {
+	const res = await fetch("/__perf/batches.jsonl");
+	const text = await res.text();
+	const w = window as unknown as { __perf?: { batches: number; done: boolean }; __perfDelay?: number };
+	w.__perf = { batches: 0, done: false };
+	for (const line of text.split("\n")) {
+		if (!line) continue;
+		ch.push(JSON.parse(line) as ConvEvent[]);
+		w.__perf.batches++;
+		await sleep(w.__perfDelay ?? 24);
+	}
+	w.__perf.done = true;
+}
+
 const demoScenarios: [RegExp, (ch: Chan, text: string) => Promise<void>][] = [
+	[/^demo replay/i, demoReplay],
 	[/^demo long/i, demoLong],
 	[/^demo work/i, demoWork],
 	[/^demo slow/i, demoSlow],

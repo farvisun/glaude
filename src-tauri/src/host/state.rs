@@ -51,6 +51,14 @@ fn now_ms() -> u64 {
 }
 
 impl Snapshot {
+    /// Serialized size of the items, for the perf bench.
+    #[cfg(test)]
+    pub fn size_bytes(&self) -> usize {
+        serde_json::to_vec(&self.items)
+            .map(|v| v.len())
+            .unwrap_or(0)
+    }
+
     fn upsert(&mut self, item: Item) {
         let id = item.id().to_string();
         match self.index.get(&id) {
