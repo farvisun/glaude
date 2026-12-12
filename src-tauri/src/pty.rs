@@ -355,6 +355,8 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(20))
             .expect("shell output");
         assert!(out.contains("done:سلام"), "{out}");
+        // The shell should exit on its own; don't let a stuck one hang the run.
+        let _ = child.kill();
         let _ = child.wait();
     }
 }
