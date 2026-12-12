@@ -542,6 +542,26 @@ impl Translator {
     }
 
     /// A notification already routed to this thread.
+    /// Streamed text is waiting for a (throttled) render.
+    pub fn has_pending_render(&self) -> bool {
+        self.streams.values().any(|(_, r)| r.is_dirty())
+    }
+
+    /// Render streamed text held back by the throttle.
+    pub fn flush_renders(&mut self) -> Vec<ConvEvent> {
+        let mut events = Vec::new();
+        for (id, (_, r)) in self.streams.iter_mut() {
+            if let Some((from, blocks)) = r.flush() {
+                events.push(ConvEvent::Blocks {
+                    id: id.clone(),
+                    from,
+                    blocks,
+                });
+            }
+        }
+        events
+    }
+
     pub fn notification(&mut self, method: &str, p: &Value) -> Vec<ConvEvent> {
         let mut out = Vec::new();
         match method {
@@ -560,8 +580,9 @@ impl Translator {
                 let delta = s(p, "delta").unwrap_or("");
                 if let Some((is_text, r)) = self.streams.get_mut(&id) {
                     let is_text = *is_text;
-                    let (from, blocks) = r.push(delta);
-                    out.push(ConvEvent::Blocks { id, from, blocks });
+                    if let Some((from, blocks)) = r.push(delta) {
+                        out.push(ConvEvent::Blocks { id, from, blocks });
+                    }
                     if is_text {
                         self.set_turn(&mut out, TurnState::Writing, None);
                     }

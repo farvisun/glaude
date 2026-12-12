@@ -218,7 +218,29 @@ impl ClaudeSession {
             let pending = pending.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::with_capacity(256 * 1024, stdout).lines();
-                while let Ok(Some(l)) = lines.next_line().await {
+                loop {
+                    // Streamed text renders at most every few ms; when the
+                    // stream pauses, render what the throttle held back.
+                    let next = if translator.lock().has_pending_render() {
+                        match tokio::time::timeout(
+                            glaude_core::render::STREAM_RENDER_INTERVAL,
+                            lines.next_line(),
+                        )
+                        .await
+                        {
+                            Ok(next) => next,
+                            Err(_) => {
+                                let events = translator.lock().flush_renders();
+                                if !events.is_empty() {
+                                    sink(events);
+                                }
+                                continue;
+                            }
+                        }
+                    } else {
+                        lines.next_line().await
+                    };
+                    let Ok(Some(l)) = next else { break };
                     if l.is_empty() {
                         continue;
                     }

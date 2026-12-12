@@ -6,6 +6,7 @@
 
 use std::ops::Range;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use pulldown_cmark::{html, CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
 use syntect::html::{ClassStyle, ClassedHTMLGenerator};
@@ -20,6 +21,12 @@ const HIGHLIGHT_LIMIT: usize = 200_000;
 /// While streaming, an unfinished code block above this size is not
 /// re-highlighted on every tick.
 const STREAM_HIGHLIGHT_LIMIT: usize = 16_000;
+/// A streaming message is rendered at most this often; deltas in between
+/// only append to the source (see [`StreamRenderer::flush`]).
+pub const STREAM_RENDER_INTERVAL: Duration = Duration::from_millis(33);
+/// Marks where finished code HTML goes back in after sanitizing: code is
+/// escaped or highlighted by us, so it skips the (costly) sanitizer pass.
+const CODE_MARK: char = '\u{E000}';
 
 fn options() -> Options {
     Options::ENABLE_TABLES
@@ -236,10 +243,23 @@ fn linkify(text: &str, rtl: bool) -> String {
 /// Render one block of markdown. `final_` is false while the block is
 /// still streaming.
 pub fn render_block(src: &str, final_: bool) -> Block {
+    // Our code placeholder must not come from the text itself.
+    let owned;
+    let src = if src.contains(CODE_MARK) {
+        owned = src.replace(CODE_MARK, "\u{FFFD}");
+        owned.as_str()
+    } else {
+        src
+    };
     let dir = bidi::detect_markdown(src);
+    // A fence still being written is shown escaped: highlighting it again on
+    // every delta made a long code block cost O(n²). It is highlighted once
+    // it closes.
+    let open_fence = !final_ && has_open_fence(src);
     let mut events: Vec<Event> = Vec::new();
     let mut code: Option<(String, String)> = None;
     let mut in_link = 0usize;
+    let mut codes: Vec<String> = Vec::new();
     // The parser splits text at would-be emphasis marks ("a_b" comes as
     // three pieces); join neighbours so URLs and Latin runs stay whole.
     let mut merged: Vec<Event> = Vec::new();
@@ -272,7 +292,7 @@ pub fn render_block(src: &str, final_: bool) -> Block {
             }
             Event::End(TagEnd::CodeBlock) => {
                 if let Some((lang, body)) = code.take() {
-                    let can = final_ || body.len() <= STREAM_HIGHLIGHT_LIMIT;
+                    let can = final_ || (!open_fence && body.len() <= STREAM_HIGHLIGHT_LIMIT);
                     let inner = can
                         .then(|| highlight(&body, &lang))
                         .flatten()
@@ -286,8 +306,10 @@ pub fn render_block(src: &str, final_: bool) -> Block {
                         )
                     };
                     events.push(Event::Html(CowStr::from(format!(
-                        "<pre dir=\"ltr\"><code{class}>{inner}</code></pre>"
+                        "<pre dir=\"ltr\"><code{class}>{CODE_MARK}{}{CODE_MARK}</code></pre>",
+                        codes.len()
                     ))));
+                    codes.push(inner);
                 }
             }
             Event::Text(t) if code.is_some() => {
@@ -318,16 +340,61 @@ pub fn render_block(src: &str, final_: bool) -> Block {
     // A fence still open while streaming: show what we have.
     if let Some((_, body)) = code.take() {
         events.push(Event::Html(CowStr::from(format!(
-            "<pre dir=\"ltr\"><code>{}</code></pre>",
-            escape_html(&body)
+            "<pre dir=\"ltr\"><code>{CODE_MARK}{}{CODE_MARK}</code></pre>",
+            codes.len()
         ))));
+        codes.push(escape_html(&body));
     }
     let mut raw = String::with_capacity(src.len() * 2);
     html::push_html(&mut raw, events.into_iter());
+    let clean = sanitizer().clean(&raw).to_string();
     Block {
-        html: sanitizer().clean(&raw).to_string(),
+        html: if codes.is_empty() {
+            clean
+        } else {
+            splice_codes(&clean, &codes)
+        },
         dir,
     }
+}
+
+/// The text ends inside a fenced code block (an odd number of fence lines).
+fn has_open_fence(src: &str) -> bool {
+    src.lines()
+        .filter(|l| {
+            let t = l.trim_start();
+            t.starts_with("```") || t.starts_with("~~~")
+        })
+        .count()
+        % 2
+        == 1
+}
+
+/// Put code HTML back at its `CODE_MARK`n`CODE_MARK` placeholder (the
+/// source never contains the mark: `render_block` replaces it).
+fn splice_codes(html: &str, codes: &[String]) -> String {
+    let mut out = String::with_capacity(html.len() + codes.iter().map(String::len).sum::<usize>());
+    let mut rest = html;
+    while let Some(a) = rest.find(CODE_MARK) {
+        out.push_str(&rest[..a]);
+        let after = &rest[a + CODE_MARK.len_utf8()..];
+        let code = after.find(CODE_MARK).and_then(|b| {
+            let n: usize = after[..b].parse().ok()?;
+            Some((codes.get(n)?, b))
+        });
+        match code {
+            Some((c, b)) => {
+                out.push_str(c);
+                rest = &after[b + CODE_MARK.len_utf8()..];
+            }
+            None => {
+                out.push(CODE_MARK);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Render a whole markdown document.
@@ -354,13 +421,19 @@ pub fn render_plain(text: &str) -> Vec<Block> {
         .collect()
 }
 
-/// Incremental renderer for a streaming message.
+/// Incremental renderer for a streaming message. Rendering is throttled:
+/// [`push`](Self::push) renders at most once per
+/// [`STREAM_RENDER_INTERVAL`]; the owner calls [`flush`](Self::flush) when
+/// the stream goes quiet so the last deltas show up.
 #[derive(Default)]
 pub struct StreamRenderer {
     src: String,
     done: Vec<Block>,
     /// Byte offset where the first unfinished block starts.
     done_end: usize,
+    /// Source changed since the last render.
+    dirty: bool,
+    last_render: Option<Instant>,
 }
 
 impl StreamRenderer {
@@ -372,11 +445,39 @@ impl StreamRenderer {
         &self.src
     }
 
-    /// Append a delta. Returns the index of the first changed block and
-    /// the blocks from there on.
-    pub fn push(&mut self, delta: &str) -> (usize, Vec<Block>) {
+    /// Append a delta. When a render is due, returns the index of the first
+    /// changed block and the blocks from there on; otherwise None (the
+    /// change waits for the next push or [`flush`](Self::flush)).
+    pub fn push(&mut self, delta: &str) -> Option<(usize, Vec<Block>)> {
         self.src.push_str(delta);
-        self.refresh()
+        self.dirty = true;
+        if self
+            .last_render
+            .is_some_and(|t| t.elapsed() < STREAM_RENDER_INTERVAL)
+        {
+            return None;
+        }
+        self.flush()
+    }
+
+    /// Render what changed since the last render, if anything did.
+    pub fn flush(&mut self) -> Option<(usize, Vec<Block>)> {
+        if !self.dirty {
+            return None;
+        }
+        self.dirty = false;
+        self.last_render = Some(Instant::now());
+        Some(self.refresh())
+    }
+
+    /// Deltas are waiting for a render.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// Drop a pending render (the message was finalized another way).
+    pub fn discard_pending(&mut self) {
+        self.dirty = false;
     }
 
     fn refresh(&mut self) -> (usize, Vec<Block>) {
@@ -433,6 +534,30 @@ mod tests {
     }
 
     #[test]
+    fn flush_renders_throttled_deltas_once() {
+        let mut s = StreamRenderer::new();
+        assert!(s.push("a").is_some());
+        assert!(s.push("b").is_none());
+        assert!(s.is_dirty());
+        let (_, blocks) = s.flush().unwrap();
+        assert!(blocks[0].html.contains("ab"), "{}", blocks[0].html);
+        assert!(s.flush().is_none(), "nothing new");
+    }
+
+    #[test]
+    fn code_skips_sanitizer_but_text_does_not() {
+        let b = render_block(
+            "<script>x</script>\n\n```html\n<script>alert(1)</script>\n```",
+            true,
+        );
+        assert!(!b.html.contains("<script>x"), "{}", b.html);
+        assert!(b.html.contains("&lt;"), "code stays escaped: {}", b.html);
+        assert!(!b.html.contains('\u{E000}'), "{}", b.html);
+        let b = render_block("mark \u{E000}0\u{E000} in text\n\n```\nsecret\n```", true);
+        assert_eq!(b.html.matches("secret").count(), 1, "{}", b.html);
+    }
+
+    #[test]
     fn strips_scripts() {
         let b = render_block(
             "hello <script>alert(1)</script> <img src=x onerror=alert(1)>",
@@ -451,12 +576,14 @@ mod tests {
     #[test]
     fn streaming_only_rerenders_tail() {
         let mut s = StreamRenderer::new();
-        let (from, blocks) = s.push("first para");
+        let (from, blocks) = s.push("first para").expect("first push renders");
         assert_eq!((from, blocks.len()), (0, 1));
-        let (from, blocks) = s.push("\n\nsecond");
+        assert!(s.push("\n\nsecond").is_none(), "throttled");
+        let (from, blocks) = s.flush().unwrap();
         assert_eq!(from, 0);
         assert_eq!(blocks.len(), 2);
-        let (from, blocks) = s.push(" para continues");
+        s.push(" para continues");
+        let (from, blocks) = s.flush().unwrap();
         assert_eq!(from, 1, "first block is finished and not resent");
         assert_eq!(blocks.len(), 1);
         assert!(blocks[0].html.contains("second para continues"));
@@ -466,13 +593,24 @@ mod tests {
     #[test]
     fn unfinished_fence_while_streaming() {
         let mut s = StreamRenderer::new();
-        let (_, blocks) = s.push("```py\nprint(1)\n");
+        let (_, blocks) = s.push("```py\nprint(1)\n").unwrap();
         assert!(
             blocks[0].html.starts_with("<pre dir=\"ltr\">"),
             "{}",
             blocks[0].html
         );
         assert!(blocks[0].html.contains("print"), "{}", blocks[0].html);
+        assert!(
+            !blocks[0].html.contains("hl-"),
+            "not highlighted while open"
+        );
+        s.push("```\n");
+        let (_, blocks) = s.flush().unwrap();
+        assert!(
+            blocks[0].html.contains("hl-"),
+            "highlighted once closed: {}",
+            blocks[0].html
+        );
     }
 
     #[test]

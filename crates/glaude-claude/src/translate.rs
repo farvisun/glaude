@@ -603,12 +603,13 @@ impl Translator {
                                 self.turn_chars += text.len() as u64;
                             }
                         }
-                        let (from, blocks) = b.renderer.push(text);
-                        out.events.push(ConvEvent::Blocks {
-                            id: b.item_id.clone(),
-                            from,
-                            blocks,
-                        });
+                        if let Some((from, blocks)) = b.renderer.push(text) {
+                            out.events.push(ConvEvent::Blocks {
+                                id: b.item_id.clone(),
+                                from,
+                                blocks,
+                            });
+                        }
                     }
                     (StreamKind::Tool { json, .. }, "input_json_delta") => {
                         let part = s(d, "partial_json").unwrap_or("");
@@ -664,6 +665,31 @@ impl Translator {
             }
             _ => {}
         }
+    }
+
+    /// Streamed text is waiting for a (throttled) render.
+    pub fn has_pending_render(&self) -> bool {
+        self.blocks.values().any(|b| b.renderer.is_dirty())
+    }
+
+    /// Render streamed text held back by the throttle; the driver calls
+    /// this when no line arrived for a render interval.
+    pub fn flush_renders(&mut self) -> Vec<ConvEvent> {
+        let mut events = Vec::new();
+        for b in self.blocks.values_mut() {
+            if self.finalized.contains(&b.item_id) {
+                b.renderer.discard_pending();
+                continue;
+            }
+            if let Some((from, blocks)) = b.renderer.flush() {
+                events.push(ConvEvent::Blocks {
+                    id: b.item_id.clone(),
+                    from,
+                    blocks,
+                });
+            }
+        }
+        events
     }
 
     /// Tokens produced this turn, estimated like Claude Code's spinner.
@@ -723,6 +749,12 @@ impl Translator {
                         continue;
                     }
                     self.finalized.insert(id.clone());
+                    // The final render below supersedes a throttled one.
+                    for b in self.blocks.values_mut() {
+                        if b.item_id == id {
+                            b.renderer.discard_pending();
+                        }
+                    }
                     let blocks: Vec<Block> = if text.is_empty() {
                         Vec::new()
                     } else {

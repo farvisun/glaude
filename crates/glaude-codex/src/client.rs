@@ -99,7 +99,29 @@ impl CodexServer {
             let weak = Arc::downgrade(&server);
             tokio::spawn(async move {
                 let mut lines = BufReader::with_capacity(256 * 1024, stdout).lines();
-                while let Ok(Some(l)) = lines.next_line().await {
+                loop {
+                    // Streamed text renders at most every few ms; when the
+                    // stream pauses, render what the throttle held back.
+                    let pending = weak.upgrade().is_some_and(|s| s.has_pending_render());
+                    let next = if pending {
+                        match tokio::time::timeout(
+                            glaude_core::render::STREAM_RENDER_INTERVAL,
+                            lines.next_line(),
+                        )
+                        .await
+                        {
+                            Ok(next) => next,
+                            Err(_) => {
+                                if let Some(s) = weak.upgrade() {
+                                    s.flush_renders();
+                                }
+                                continue;
+                            }
+                        }
+                    } else {
+                        lines.next_line().await
+                    };
+                    let Ok(Some(l)) = next else { break };
                     let Some(s) = weak.upgrade() else { break };
                     if let Ok(v) = serde_json::from_str::<Value>(&l) {
                         s.dispatch(v);
@@ -193,6 +215,23 @@ impl CodexServer {
 
     fn route(&self, thread_id: &str) -> Option<Arc<Route>> {
         self.routes.lock().get(thread_id).cloned()
+    }
+
+    fn has_pending_render(&self) -> bool {
+        self.routes
+            .lock()
+            .values()
+            .any(|r| r.translator.lock().has_pending_render())
+    }
+
+    fn flush_renders(&self) {
+        let routes: Vec<_> = self.routes.lock().values().cloned().collect();
+        for r in routes {
+            let events = r.translator.lock().flush_renders();
+            if !events.is_empty() {
+                (r.sink)(events);
+            }
+        }
     }
 
     fn dispatch(&self, v: Value) {
