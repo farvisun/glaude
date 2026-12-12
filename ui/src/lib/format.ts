@@ -21,6 +21,17 @@ export function fmtDuration(ms?: number | null): string {
 	return `${h}h ${m % 60}m`;
 }
 
+/** A running clock with two-digit fields, so its width never changes:
+ *  "00:07", "12:34", "1:02:03". */
+export function fmtClock(ms?: number | null): string {
+	if (ms == null) return "";
+	const s = Math.max(0, Math.floor(ms / 1000));
+	const two = (n: number) => String(n).padStart(2, "0");
+	const h = Math.floor(s / 3600);
+	const m = Math.floor((s % 3600) / 60);
+	return h ? `${h}:${two(m)}:${two(s % 60)}` : `${two(m)}:${two(s % 60)}`;
+}
+
 /** Time until an ISO timestamp, e.g. "2h 14m". */
 export function fmtUntil(iso?: string | null): string {
 	if (!iso) return "";

@@ -5,8 +5,9 @@
 	import type { Item } from "$lib/types";
 	import { toolStep, fmtElapsed } from "$lib/state/activity";
 	import { clock } from "$lib/state/clock.svelte";
+	import { ui } from "$lib/state/ui.svelte";
 
-	let { conv }: { conv: Conversation } = $props();
+	let { conv, onReveal }: { conv: Conversation; onReveal?: () => void } = $props();
 
 	type Row = { id: string; label: string; start: number; end: number | null; error: boolean; nested: boolean };
 
@@ -45,7 +46,8 @@
 	const span = $derived(Math.max(1000, t1 - t0));
 	const shown = $derived(rows.slice(-MAX_ROWS));
 	function reveal(id: string) {
-		document.getElementById(`tool-${id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+		onReveal?.();
+		ui.reveal = { convId: conv.id, itemId: id };
 	}
 </script>
 

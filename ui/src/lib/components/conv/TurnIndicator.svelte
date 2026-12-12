@@ -6,6 +6,7 @@
 	import { fmtDuration, fmtTokens } from "$lib/format";
 	import Spark from "./Spark.svelte";
 	import Shimmer from "./Shimmer.svelte";
+	import TextSwap from "./TextSwap.svelte";
 
 	let { conv }: { conv: Conversation } = $props();
 
@@ -47,8 +48,8 @@
 	const color = $derived(conv.provider === "codex" ? "var(--codex)" : "var(--claude)");
 </script>
 
-<div class="flex items-center gap-1.5 text-[13px]" role="status" aria-live="polite">
+<div class="flex h-6 min-w-0 items-center gap-1.5 text-[13px]" role="status" aria-live="polite">
 	<Spark {color} class="text-[15px]" />
-	<Shimmer {color} class="font-medium">{label}…</Shimmer>
-	<span class="text-muted-foreground">({meta})</span>
+	<TextSwap key={label}><Shimmer {color} class="font-medium whitespace-nowrap">{label}…</Shimmer></TextSwap>
+	<span class="text-muted-foreground min-w-0 truncate tabular-nums">({meta})</span>
 </div>

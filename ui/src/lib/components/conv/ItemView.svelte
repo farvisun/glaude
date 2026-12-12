@@ -1,4 +1,6 @@
 <script lang="ts">
+	import TextSwap from "./TextSwap.svelte";
+	import { slide } from "$lib/motion";
 	import type { Item, Provider, TaskInfo } from "$lib/types";
 	import AgentCard from "./AgentCard.svelte";
 	import WorkflowCard from "./WorkflowCard.svelte";
@@ -103,20 +105,21 @@
 			disabled={item.blocks.length === 0}
 			onclick={() => (thinkingOpen = !thinkingOpen)}
 		>
-			{#if item.streaming}
-				<!-- The ✻ spinner lives on the turn line below; one per conversation. -->
-				<Brain class="size-3.5" style="color: {sparkColor}" />
-				<Shimmer color={sparkColor}>Thinking…</Shimmer>
-			{:else}
-				<Brain class="size-3.5" />
-				<span>{thoughtMs != null ? `Thought for ${fmtDuration(Math.max(1000, thoughtMs))}` : "Thought"}</span>
-			{/if}
+			<!-- The spinner lives on the turn line below; one per conversation. -->
+			<Brain class="size-3.5 transition-colors duration-300" style={item.streaming ? `color: ${sparkColor}` : undefined} />
+			<TextSwap key={item.streaming}>
+				{#if item.streaming}
+					<Shimmer color={sparkColor}>Thinking…</Shimmer>
+				{:else}
+					<span>{thoughtMs != null ? `Thought for ${fmtDuration(Math.max(1000, thoughtMs))}` : "Thought"}</span>
+				{/if}
+			</TextSwap>
 			{#if item.blocks.length}
 				<ChevronRight class="size-3.5 transition-transform {thinkingOpen ? 'rotate-90' : ''}" />
 			{/if}
 		</button>
 		{#if thinkingOpen}
-			<div class="border-border mt-1.5 ms-1.5 border-s ps-3 text-[13px] opacity-90">
+			<div class="border-border mt-1.5 ms-1.5 border-s ps-3 text-[13px] opacity-90" transition:slide={{ duration: 220 }}>
 				<Blocks blocks={item.blocks} />
 			</div>
 		{/if}

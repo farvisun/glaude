@@ -3,7 +3,12 @@
 	import type { Item, PlanStep, TurnState } from "$lib/types";
 	import PlanCard from "./PlanCard.svelte";
 	import ActivityTimeline from "./ActivityTimeline.svelte";
-	import { fmtDuration } from "$lib/format";
+	import { fmtClock, fmtDuration } from "$lib/format";
+	import TextSwap from "./TextSwap.svelte";
+	import ResponsiveDialog from "../ResponsiveDialog.svelte";
+	import { Button } from "$lib/components/ui/button";
+	import ChartNoAxesGantt from "@lucide/svelte/icons/chart-no-axes-gantt";
+	import { slide } from "$lib/motion";
 	import Bot from "@lucide/svelte/icons/bot";
 	import Spark from "./Spark.svelte";
 	import Check from "@lucide/svelte/icons/check";
@@ -64,29 +69,29 @@
 	});
 
 	type ToolItem = Extract<Item, { kind: "tool" }>;
-	// Live tasks first (running, then newest), then agent calls from history.
+	// Only work in progress: live tasks that are running, then subagent calls
+	// still running in the turn. Finished ones leave the list.
 	const tasks = $derived.by(() => {
-		const live = Object.values(conv.tasks).sort((a, b) => {
-			const ra = a.status === "running" || a.status === "pending" ? 0 : 1;
-			const rb = b.status === "running" || b.status === "pending" ? 0 : 1;
-			return ra - rb || b.startedAt - a.startedAt;
-		});
-		const known = new Set(live.map((t) => t.toolUseId));
-		const past = conv.items
-			.filter((i): i is ToolItem => i.kind === "tool" && (i.name === "Task" || i.name === "Agent") && !known.has(i.id))
+		const live = Object.values(conv.tasks)
+			.filter((t) => t.status === "running" || t.status === "pending")
+			.sort((a, b) => b.startedAt - a.startedAt);
+		const known = new Set(Object.values(conv.tasks).map((t) => t.toolUseId));
+		const calls = conv.items
+			.filter((i): i is ToolItem => i.kind === "tool" && (i.name === "Task" || i.name === "Agent") && i.status === "running" && !known.has(i.id))
 			.map(
 				(t): TaskInfo => ({
 					id: t.id,
 					toolUseId: t.id,
 					kind: "agent",
 					description: t.title,
-					status: t.status === "running" ? "running" : t.status === "error" ? "failed" : "completed",
+					status: "running",
 					background: false,
 					startedAt: 0,
 				}),
 			);
-		return [...live, ...past.reverse()].slice(0, 30);
+		return [...live, ...calls.reverse()].slice(0, 30);
 	});
+	let timelineOpen = $state(false);
 
 	const iconOf = (t: TaskInfo) => (t.kind === "shell" || t.kind === "monitor" ? Terminal : t.kind === "workflow" ? Workflow : Bot);
 	const isLive = (t: TaskInfo) => !!conv.tasks[t.id];
@@ -102,31 +107,57 @@
 
 <div class="scrollbar-thin flex h-full w-full flex-col gap-5 overflow-y-auto px-3 py-3 text-[13px]">
 	<section>
-		<h3 class="text-muted-foreground pb-1.5 text-xs font-medium">Now</h3>
-		<div class="flex items-center gap-2">
-			{#if conv.turn !== "idle"}
-				<Spark color={sparkColor} class="text-[14px]" />
-			{:else}
-				<span class="bg-muted-foreground/50 size-2 rounded-full"></span>
-			{/if}
-			<span class={conv.turn === "waitingPermission" ? "text-attention font-medium" : ""}>{stateLabel[conv.turn]}</span>
-			{#if elapsed != null}<span class="text-muted-foreground ms-auto">{fmtDuration(elapsed)}</span>{/if}
-		</div>
-		{#if conv.turnDetail}<div class="text-muted-foreground mt-1 truncate text-xs" dir="auto">{conv.turnDetail}</div>{/if}
-		{#if current}
-			<div class="text-muted-foreground mt-1 truncate font-mono text-xs" dir="ltr">
-				{current.kind === "command" ? current.command : `${current.name} ${current.title}`}
+		<h3 class="text-muted-foreground flex items-center pb-1.5 text-xs font-medium">
+			Now
+			<Button
+				variant="ghost"
+				size="sm"
+				class="text-muted-foreground hover:text-foreground ms-auto -me-1 h-6 gap-1 px-1.5 text-[11px] font-normal"
+				title="Where the time of the latest turn went"
+				onclick={() => (timelineOpen = true)}><ChartNoAxesGantt class="size-3" />Timeline</Button
+			>
+		</h3>
+		<div class="now-card border-border bg-background/60 flex flex-col gap-1 rounded-lg border px-2.5 py-2" data-busy={conv.turn !== "idle" ? "" : undefined}>
+			<div class="flex h-5 min-w-0 items-center gap-2">
+				<span class="grid size-4 shrink-0 place-items-center">
+					<TextSwap key={conv.turn === "idle"}>
+						{#if conv.turn !== "idle"}
+							<Spark color={sparkColor} class="text-[14px]" />
+						{:else}
+							<span class="bg-muted-foreground/50 size-2 rounded-full"></span>
+						{/if}
+					</TextSwap>
+				</span>
+				<TextSwap key={conv.turn} class="min-w-0 flex-1">
+					<span class="truncate {conv.turn === 'waitingPermission' ? 'text-attention font-medium' : ''}">{stateLabel[conv.turn]}</span>
+				</TextSwap>
+				{#if elapsed != null}<span class="text-muted-foreground shrink-0 text-xs tabular-nums">{fmtClock(elapsed)}</span>{/if}
 			</div>
-		{/if}
-		{#if conv.turn === "idle" && conv.lastTurnMs}
-			<div class="text-muted-foreground mt-1 text-xs">Last turn took {fmtDuration(conv.lastTurnMs)}</div>
-		{/if}
+			<!-- What it is doing right now: one line that swaps as it moves on. -->
+			<div class="text-muted-foreground h-4 min-w-0 text-xs">
+				<TextSwap key={current?.id ?? conv.turnDetail ?? (conv.turn === "idle" ? "idle" : "")} class="w-full">
+					{#if current}
+						<span class="truncate font-mono" dir="ltr">{current.kind === "command" ? current.command : `${current.name} ${current.title}`}</span>
+					{:else if conv.turnDetail}
+						<span class="truncate" dir="auto">{conv.turnDetail}</span>
+					{:else if conv.turn === "idle" && conv.lastTurnMs}
+						<span class="truncate">Last turn took {fmtDuration(conv.lastTurnMs)}</span>
+					{:else if conv.turn === "idle"}
+						<span class="truncate">Waiting for your message</span>
+					{/if}
+				</TextSwap>
+			</div>
+		</div>
 	</section>
 
-	<section>
-		<h3 class="text-muted-foreground pb-1.5 text-xs font-medium">Timeline</h3>
-		<ActivityTimeline {conv} />
-	</section>
+	<ResponsiveDialog bind:open={timelineOpen} title="Timeline" description="Each tool call of the latest turn and how long it took." class="sm:max-w-xl">
+		<div class="scrollbar-thin max-h-[60vh] overflow-y-auto pe-1 text-[13px]">
+			<ActivityTimeline {conv} onReveal={() => (timelineOpen = false)} />
+		</div>
+		{#snippet actions()}
+			<Button variant="ghost" onclick={() => (timelineOpen = false)}>Close</Button>
+		{/snippet}
+	</ResponsiveDialog>
 
 	<section>
 		<h3 class="text-muted-foreground pb-1.5 text-xs font-medium">Plan</h3>
@@ -140,24 +171,23 @@
 	<section>
 		<h3 class="text-muted-foreground flex items-center pb-1.5 text-xs font-medium">
 			Tasks
-			{#if conv.runningTasks.length}<span class="ms-auto">{conv.runningTasks.length} running</span>{/if}
+			{#if tasks.length}<span class="ms-auto tabular-nums">{tasks.length} running</span>{/if}
 		</h3>
 		{#if tasks.length}
 			<ul class="flex flex-col gap-1">
 				{#each tasks as t (t.id)}
 					{@const Icon = iconOf(t)}
-					<li class="group/task hover:bg-accent/40 flex flex-col rounded-md px-1.5 py-1">
+					{@const doing = t.activity ?? (t.lastTool ? `Using ${t.lastTool}` : (t.subagentType ?? t.kind))}
+					<li class="group/task hover:bg-accent/40 flex flex-col rounded-md px-1.5 py-1" transition:slide={{ duration: 240 }}>
 						<button class="flex min-w-0 items-center gap-2 text-start" onclick={() => reveal(t)}>
 							<Icon class="text-muted-foreground size-3.5 shrink-0" />
 							<span class="min-w-0 truncate" dir="auto">{t.description || t.subagentType || t.kind}</span>
 							<span class="ms-auto shrink-0"><TaskStatus status={t.status} color={sparkColor} size={12} /></span>
 						</button>
 						<div class="text-muted-foreground flex items-center gap-2 ps-5.5 text-[11px]">
-							<span class="min-w-0 truncate" dir="auto">
-								{#if running(t)}{t.activity ?? (t.lastTool ? `Using ${t.lastTool}` : t.subagentType ?? t.kind)}{:else}{t.subagentType ??
-										t.workflowName ??
-										t.kind}{t.endedAt && t.startedAt ? ` · ${fmtDuration(t.endedAt - t.startedAt)}` : ""}{/if}
-							</span>
+							<TextSwap key={doing} class="min-w-0 flex-1">
+								<span class="min-w-0 truncate" dir="auto">{doing}</span>
+							</TextSwap>
 							{#if isLive(t)}
 								<span class="ms-auto flex shrink-0 gap-2 opacity-0 transition-opacity group-hover/task:opacity-100 focus-within:opacity-100">
 									{#if t.kind === "shell" || t.kind === "monitor"}
@@ -175,7 +205,7 @@
 				{/each}
 			</ul>
 		{:else}
-			<p class="text-muted-foreground text-xs">Subagents, background shells and workflows show up here.</p>
+			<p class="text-muted-foreground text-xs" in:slide={{ duration: 240 }}>Nothing running. Subagents, background shells and workflows show up here while they work.</p>
 		{/if}
 	</section>
 </div>
