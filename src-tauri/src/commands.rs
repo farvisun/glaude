@@ -70,6 +70,35 @@ pub async fn pick_folder(app: AppHandle, start: Option<String>) -> Result<Option
     .map_err(err)
 }
 
+/// Save text the UI made (a conversation export) where the user picks.
+/// None when the dialog was cancelled.
+#[tauri::command]
+pub async fn save_text_file(
+    app: AppHandle,
+    name: String,
+    content: String,
+    ext: String,
+) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        let label = if ext == "html" { "HTML" } else { "Markdown" };
+        let Some(picked) = app
+            .dialog()
+            .file()
+            .set_title("Export conversation")
+            .set_file_name(&name)
+            .add_filter(label, &[ext.as_str()])
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = picked.into_path().map_err(err)?;
+        std::fs::write(&path, content).map_err(err)?;
+        Ok(Some(path.display().to_string()))
+    })
+    .await
+    .map_err(err)?
+}
+
 fn mime_for(path: &std::path::Path) -> String {
     let ext = path
         .extension()

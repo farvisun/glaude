@@ -13,6 +13,7 @@ import { fillPrompt, variablesOf, type SavedPrompt } from "./prompts.svelte";
 import type { Conversation } from "./conversations.svelte";
 import { toast } from "svelte-sonner";
 import { termPanel } from "./termpanel.svelte";
+import { exportConversation } from "./export";
 
 /** Keyboard focus is in the terminal panel. */
 const inTermPanel = () => !!document.activeElement?.closest?.(".terminal-panel");
@@ -133,6 +134,14 @@ export const actions: Record<string, () => void> = {
 		const c = currentConv();
 		if (c) void convActions.sideChat(c);
 	},
+	"export-md": () => {
+		const c = currentConv();
+		if (c) void exportConversation(c, "md");
+	},
+	"export-html": () => {
+		const c = currentConv();
+		if (c) void exportConversation(c, "html");
+	},
 	"session-details": () => {
 		const c = currentConv();
 		if (c) ui.sessionPanel = { convId: c.id };
@@ -161,6 +170,8 @@ export const commandList: { id: string; label: string; group: string; keys?: str
 	{ id: "changes", label: "Changes", group: "Conversation", keys: `${k.shift}${k.mod}G`, words: "diff git commit" },
 	{ id: "review", label: "Ask the other tool to review the changes", group: "Conversation", keys: `${k.shift}${k.mod}R`, words: "codex claude cross review" },
 	{ id: "side-chat", label: "Side chat", group: "Conversation", words: "btw fork" },
+	{ id: "export-md", label: "Export conversation as Markdown…", group: "Conversation", words: "save download md" },
+	{ id: "export-html", label: "Export conversation as HTML…", group: "Conversation", words: "save download page" },
 	{ id: "session-details", label: "Session details", group: "Conversation", keys: `${k.mod}I` },
 	{ id: "stop", label: "Stop agent", group: "Conversation", keys: `${k.mod}.`, words: "interrupt" },
 	{ id: "close-tab", label: "Close tab", group: "Conversation", keys: `${k.mod}W` },

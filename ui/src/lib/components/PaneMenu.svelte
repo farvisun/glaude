@@ -16,6 +16,8 @@
 	import X from "@lucide/svelte/icons/x";
 	import MessagesSquare from "@lucide/svelte/icons/messages-square";
 	import GitCompare from "@lucide/svelte/icons/git-compare";
+	import FileDown from "@lucide/svelte/icons/file-down";
+	import { exportConversation } from "$lib/state/export";
 	import { conversations } from "$lib/state/conversations.svelte";
 	import { convActions } from "$lib/state/sessions";
 	import { ui } from "$lib/state/ui.svelte";
@@ -107,6 +109,13 @@
 			<ContextMenu.Item onclick={() => subjectConv && ui.openChanges(subjectConv.cwd)}>
 				<GitCompare /> Changes
 			</ContextMenu.Item>
+			<ContextMenu.Sub>
+				<ContextMenu.SubTrigger><FileDown /> Export</ContextMenu.SubTrigger>
+				<ContextMenu.SubContent>
+					<ContextMenu.Item onclick={() => subjectConv && exportConversation(subjectConv, "md")}>Markdown (.md)…</ContextMenu.Item>
+					<ContextMenu.Item onclick={() => subjectConv && exportConversation(subjectConv, "html")}>Web page (.html)…</ContextMenu.Item>
+				</ContextMenu.SubContent>
+			</ContextMenu.Sub>
 		{/if}
 		{#if tabId}
 			<ContextMenu.Separator />

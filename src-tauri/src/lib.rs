@@ -92,6 +92,7 @@ pub fn run() {
             commands::default_cwd,
             commands::pick_folder,
             commands::pick_files,
+            commands::save_text_file,
             commands::save_attachment,
             accounts::accounts_brief,
             accounts::accounts_list,

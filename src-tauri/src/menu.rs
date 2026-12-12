@@ -184,6 +184,8 @@ pub fn app_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             Some("CmdOrCtrl+Shift+R"),
         )?)
         .item(&item("side-chat", "Side Chat", None)?)
+        .item(&item("export-md", "Export as Markdown…", None)?)
+        .item(&item("export-html", "Export as HTML…", None)?)
         .item(&item(
             "session-details",
             "Session Details",

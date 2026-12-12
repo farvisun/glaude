@@ -882,6 +882,7 @@ export const mockBackend: Record<string, (args: Record<string, unknown>) => unkn
 		return null;
 	},
 	pick_files: async () => [],
+	save_text_file: async (args) => `/Users/demo/Downloads/${args.name}`,
 	save_attachment: async (args) => ({ name: args.name, mime: args.mime, path: `/tmp/${args.name}` }),
 	pick_folder: async () => "/Users/demo/Projects/glaude",
 	default_cwd: async () => "/Users/demo/Projects/glaude",
