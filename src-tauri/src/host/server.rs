@@ -432,6 +432,10 @@ impl HostConv {
         d.subs.insert(client);
     }
 
+    fn has_pending(&self) -> bool {
+        !self.data.lock().pending.is_empty()
+    }
+
     fn flush(&self, clients: &HashMap<u64, mpsc::UnboundedSender<String>>) {
         let mut d = self.data.lock();
         if d.pending.is_empty() {
@@ -474,7 +478,14 @@ impl HostConv {
 }
 
 fn event_line(conv: &str, events: &[ConvEvent]) -> Option<String> {
-    serde_json::to_string(&json!({"conv": conv, "events": events})).ok()
+    // Serialized straight from the events (`json!` would copy them into a
+    // `Value` tree first).
+    #[derive(serde::Serialize)]
+    struct Line<'a> {
+        conv: &'a str,
+        events: &'a [ConvEvent],
+    }
+    serde_json::to_string(&Line { conv, events }).ok()
 }
 
 /// Control requests a client may send to a Claude session.
@@ -1054,8 +1065,17 @@ pub fn run() {
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
                     tick.tick().await;
+                    let convs: Vec<_> = host
+                        .convs
+                        .lock()
+                        .values()
+                        .filter(|c| c.has_pending())
+                        .cloned()
+                        .collect();
+                    if convs.is_empty() {
+                        continue;
+                    }
                     let clients = host.clients.lock().clone();
-                    let convs: Vec<_> = host.convs.lock().values().cloned().collect();
                     for c in convs {
                         c.flush(&clients);
                     }

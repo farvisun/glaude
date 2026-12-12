@@ -158,6 +158,10 @@ async fn read_loop(
     let mut line = String::new();
     loop {
         line.clear();
+        // One huge message (a resumed history) must not pin its buffer.
+        if line.capacity() > 4 << 20 {
+            line.shrink_to(64 << 10);
+        }
         match reader.read_line(&mut line).await {
             Ok(0) | Err(_) => break,
             Ok(_) => {}

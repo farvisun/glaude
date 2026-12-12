@@ -24,6 +24,25 @@ pub struct Snapshot {
     pub waiting_since: Option<u64>,
 }
 
+/// Streamed output kept per item: the newest bytes, like a terminal.
+const OUTPUT_TAIL: usize = 64 * 1024;
+
+/// Append `chunk`, keeping at most `OUTPUT_TAIL` bytes (the newest).
+fn push_tail(out: &mut String, chunk: &str) {
+    out.push_str(chunk);
+    if out.len() > OUTPUT_TAIL + OUTPUT_TAIL / 4 {
+        let mut cut = out.len() - OUTPUT_TAIL;
+        while !out.is_char_boundary(cut) {
+            cut += 1;
+        }
+        // Start at a line when there is one close by.
+        if let Some(nl) = out[cut..].find('\n').filter(|n| *n < 1024) {
+            cut += nl + 1;
+        }
+        out.drain(..cut);
+    }
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -72,8 +91,8 @@ impl Snapshot {
                     return;
                 };
                 match &mut self.items[at] {
-                    Item::Command { output, .. } => output.push_str(chunk),
-                    Item::Tool { output, .. } => output.get_or_insert_default().push_str(chunk),
+                    Item::Command { output, .. } => push_tail(output, chunk),
+                    Item::Tool { output, .. } => push_tail(output.get_or_insert_default(), chunk),
                     _ => {}
                 }
             }
@@ -206,6 +225,17 @@ mod tests {
             html: t.into(),
             dir: Dir::Ltr,
         }
+    }
+
+    #[test]
+    fn output_keeps_newest_tail() {
+        let mut out = String::new();
+        for i in 0..20_000 {
+            push_tail(&mut out, &format!("line {i}\n"));
+        }
+        assert!(out.len() <= OUTPUT_TAIL + OUTPUT_TAIL / 4, "{}", out.len());
+        assert!(out.ends_with("line 19999\n"));
+        assert!(out.starts_with("line "), "starts at a line");
     }
 
     #[test]
