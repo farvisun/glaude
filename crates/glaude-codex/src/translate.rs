@@ -551,7 +551,6 @@ impl Translator {
         out
     }
 
-    /// A notification already routed to this thread.
     /// Streamed text is waiting for a (throttled) render.
     pub fn has_pending_render(&self) -> bool {
         self.streams.values().any(|(_, r)| r.is_dirty())
@@ -572,6 +571,7 @@ impl Translator {
         events
     }
 
+    /// A notification already routed to this thread.
     pub fn notification(&mut self, method: &str, p: &Value) -> Vec<ConvEvent> {
         let mut out = Vec::new();
         match method {
