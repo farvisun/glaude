@@ -155,12 +155,6 @@
 		class="tabs-scroll flex min-w-0 flex-1 items-stretch overflow-x-auto"
 		bind:this={scroller}
 		onwheel={onWheel}
-		ondblclick={(e) => {
-			if (e.target === e.currentTarget) {
-				layout.focus(pane.id);
-				ui.openNewConversation();
-			}
-		}}
 		role="tablist"
 		aria-label="Tabs"
 		tabindex="-1"
