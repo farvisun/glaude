@@ -268,12 +268,20 @@ export function startIdleReaper() {
 	if (reaper) return;
 	reaper = setInterval(() => {
 		const now = Date.now();
+		const onScreen = new Set(layout.leaves().map((l) => (l.active ? layout.tabs[l.active]?.ref : undefined)));
 		for (const conv of Object.values(conversations.byId)) {
-			if (!conv.alive || conv.running || conv.pendingPermissions > 0 || conv.runningTasks.length > 0) continue;
+			if (onScreen.has(conv.id)) conv.lastSeen = now;
+			if (conv.running || conv.pendingPermissions > 0 || conv.runningTasks.length > 0) continue;
 			// Settings → Background: minutes before an idle agent stops (0 = never).
-			if (prefs.idleMinutes <= 0 || now - conv.lastActivity < prefs.idleMinutes * 60_000) continue;
-			conv.alive = false;
-			call("conv_close", { convId: conv.id }).catch(() => {});
+			const idle = prefs.idleMinutes * 60_000;
+			if (prefs.idleMinutes <= 0 || now - conv.lastActivity < idle) continue;
+			if (conv.alive) {
+				conv.alive = false;
+				call("conv_close", { convId: conv.id }).catch(() => {});
+			}
+			// Stopped and out of sight too: drop the items from memory; the
+			// transcript has them when the tab is shown again.
+			else if (conv.items.length && conv.session.sessionId && specs.has(conv.id) && !onScreen.has(conv.id) && now - conv.lastSeen >= idle && !conv.loading) conv.unload();
 		}
 	}, 60_000);
 }

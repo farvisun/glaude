@@ -57,6 +57,13 @@
 		return out;
 	}
 
+	// Parsed once per diff list, not on every re-render (notes, split toggle).
+	const parsed = $derived(new Map(diffs.map((d) => [d.path, parse(d.diff)])));
+	/** Files longer than this start collapsed: thousands of table rows (a
+	 *  lockfile, generated code) cost seconds of layout and a lot of memory. */
+	const BIG = 400;
+	let opened = $state<Record<string, boolean>>({});
+
 	type Row = { l?: Line; r?: Line; hunk?: string };
 
 	function pair(lines: Line[]): Row[] {
@@ -86,7 +93,9 @@
 </script>
 
 {#each diffs as d (d.path)}
-	{@const lines = parse(d.diff)}
+	{@const all = parsed.get(d.path) ?? []}
+	{@const big = all.length > BIG && !opened[d.path]}
+	{@const lines = big ? [] : all}
 	<div class="border-border overflow-hidden rounded-md border">
 		<div class="bg-muted/60 border-border flex items-center gap-2 border-b px-2.5 py-1.5 text-xs">
 			<FileDiffIcon class="text-muted-foreground size-3.5" />
@@ -101,7 +110,12 @@
 			</button>
 		</div>
 		<div class="scrollbar-thin selectable overflow-auto font-mono text-[12px] leading-[1.55]" style:max-height={maxHeight} dir="ltr">
-			{#if split}
+			{#if big}
+				<button
+					class="text-muted-foreground hover:text-foreground hover:bg-muted/50 w-full px-3 py-3 text-center font-sans text-[13px]"
+					onclick={() => (opened[d.path] = true)}>Show {all.length.toLocaleString()} lines</button
+				>
+			{:else if split}
 				<table class="w-full border-collapse">
 					<tbody>
 						{#each pair(lines) as row, i (i)}

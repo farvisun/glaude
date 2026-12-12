@@ -89,7 +89,8 @@
 				if (!picked || !list.some((c) => c.sha === picked)) picked = list[0]?.sha ?? null;
 				next = picked ? await call<FileDiff[]>("git_diff", { cwd: root, source: "commit", rev: picked }) : [];
 			}
-			if (seq === loadSeq) diffs = next;
+			// Unchanged (a focus refresh): keep the old list so nothing re-renders.
+			if (seq === loadSeq && !sameDiffs(diffs, next)) diffs = next;
 		} catch (e) {
 			if (seq === loadSeq) {
 				diffs = [];
@@ -109,11 +110,22 @@
 		await Promise.all([loadDiffs(), loadPr()]);
 	}
 
-	// Load when shown, and again when the window comes back into focus.
+	function sameDiffs(a: FileDiff[] | null, b: FileDiff[] | null): boolean {
+		return !!a && !!b && a.length === b.length && a.every((d, i) => d.path === b[i].path && d.diff === b[i].diff && d.kind === b[i].kind);
+	}
+
+	// Load when shown, and again when the window comes back into focus (not
+	// more than every few seconds: each refresh runs several git commands).
+	let lastRefresh = 0;
 	$effect(() => {
 		if (!active) return;
+		lastRefresh = Date.now();
 		void refresh();
-		const onFocus = () => void refresh();
+		const onFocus = () => {
+			if (Date.now() - lastRefresh < 3000) return;
+			lastRefresh = Date.now();
+			void refresh();
+		};
 		window.addEventListener("focus", onFocus);
 		return () => window.removeEventListener("focus", onFocus);
 	});

@@ -26,6 +26,9 @@ interface Entry {
 	exited: boolean;
 	cols: number;
 	rows: number;
+	/** WebGL renderer while the terminal is on screen (see `setShown`). */
+	gl: { dispose(): void } | null;
+	shown: boolean;
 }
 
 const entries = new Map<string, Entry>();
@@ -83,7 +86,7 @@ function create(tabId: string, spec: TermSpec): Entry {
 	term.unicode.activeVersion = "11";
 	term.loadAddon(new WebLinksAddon((_e, uri) => openLink(uri)));
 	term.onTitleChange((title) => titleHandler?.(tabId, title));
-	const entry: Entry = { term, fit, el, spec, ptyId: null, generation: 0, exited: false, cols: 80, rows: 24 };
+	const entry: Entry = { term, fit, el, spec, ptyId: null, generation: 0, exited: false, cols: 80, rows: 24, gl: null, shown: false };
 	term.onData((data) => {
 		if (entry.exited) {
 			if (data === "\r") void start(tabId, entry);
@@ -153,14 +156,13 @@ export function attach(tabId: string, spec: TermSpec, host: HTMLElement): void {
 	host.appendChild(entry.el);
 	if (fresh) entry.term.open(entry.el);
 	refit(tabId);
-	if (fresh) {
-		void enableWebgl(tabId);
-		void start(tabId, entry);
-	} else entry.term.refresh(0, entry.term.rows - 1);
+	setShown(tabId, true);
+	if (fresh) void start(tabId, entry);
 }
 
 /** Take the element out of the DOM without ending the process. */
 export function detach(tabId: string): void {
+	setShown(tabId, false);
 	entries.get(tabId)?.el.remove();
 }
 
@@ -193,15 +195,37 @@ export function dispose(tabId: string): void {
 	e.el.remove();
 }
 
+/** A terminal tab came into or went out of view. Hidden terminals give
+ *  back their WebGL context (each holds GPU memory, and WebKit allows only
+ *  a few at once) and use the DOM renderer, which costs nothing unseen. */
+export function setShown(tabId: string, shown: boolean): void {
+	const e = entries.get(tabId);
+	if (!e || e.shown === shown) return;
+	e.shown = shown;
+	if (shown) {
+		void enableWebgl(tabId);
+		e.term.refresh(0, e.term.rows - 1);
+	} else {
+		e.gl?.dispose();
+		e.gl = null;
+	}
+}
+
 /** WebGL renderer for heavy output; falls back to the DOM renderer. */
 async function enableWebgl(tabId: string): Promise<void> {
 	const e = entries.get(tabId);
-	if (!e || !inTauri) return;
+	if (!e || !inTauri || e.gl) return;
 	try {
 		const { WebglAddon } = await import("@xterm/addon-webgl");
+		// Hidden or replaced while the module loaded.
+		if (!e.shown || e.gl || !entries.has(tabId)) return;
 		const gl = new WebglAddon();
-		gl.onContextLoss(() => gl.dispose());
+		gl.onContextLoss(() => {
+			gl.dispose();
+			if (e.gl === gl) e.gl = null;
+		});
 		e.term.loadAddon(gl);
+		e.gl = gl;
 	} catch {
 		/* DOM renderer is fine */
 	}

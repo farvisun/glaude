@@ -147,6 +147,20 @@ export class Conversation {
 		this.rescan();
 	}
 
+	/** Last time the conversation was on screen (ms); not reactive. */
+	lastSeen = Date.now();
+
+	/** Free the items of an idle, hidden conversation: they load again from
+	 *  the transcript when its tab is shown (`needsHistory`). */
+	unload() {
+		this.batchItems = null;
+		this.items = [];
+		this.reindex();
+		this.thinkTimes.clear();
+		this.rescan();
+		this.needsHistory = true;
+	}
+
 	/** Items being changed by the current batch: copied once per batch, not
 	 *  once per event, and published to `items` by `commit()`. */
 	private batchItems: Item[] | null = null;

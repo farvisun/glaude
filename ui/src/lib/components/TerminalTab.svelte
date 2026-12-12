@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { themes } from "$lib/themes/themes.svelte";
 	import type { Tab } from "$lib/state/layout.svelte";
-	import { attach, detach, focus, refit } from "$lib/state/terminals";
+	import { attach, detach, focus, refit, setShown } from "$lib/state/terminals";
 
 	const termIsland = $derived(themes.terminalIsland);
 
@@ -28,6 +28,9 @@
 
 	$effect(() => {
 		if (active && host) requestAnimationFrame(() => focus(tab.id));
+	});
+	$effect(() => {
+		if (host) setShown(tab.id, active);
 	});
 </script>
 
