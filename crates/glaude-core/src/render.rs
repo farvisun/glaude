@@ -163,14 +163,106 @@ fn isolate_ltr_runs(text: &str) -> String {
     out
 }
 
+/// Where a bare http(s) URL starting at byte `start` ends: at whitespace,
+/// quotes, angle brackets or right-to-left text, without trailing
+/// punctuation or an unbalanced closing bracket.
+fn url_end(text: &str, start: usize) -> usize {
+    let mut end = start;
+    for (i, c) in text[start..].char_indices() {
+        if c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`') || bidi::is_rtl_char(c) {
+            break;
+        }
+        end = start + i + c.len_utf8();
+    }
+    loop {
+        let url = &text[start..end];
+        let Some(last) = url.chars().last() else {
+            break;
+        };
+        let unbalanced = |open: char, close: char| {
+            last == close && url.matches(open).count() < url.matches(close).count()
+        };
+        if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '*' | '_')
+            || unbalanced('(', ')')
+            || unbalanced('[', ']')
+        {
+            end -= last.len_utf8();
+        } else {
+            break;
+        }
+    }
+    end
+}
+
+fn find_url(text: &str, from: usize) -> Option<usize> {
+    let rest = &text[from..];
+    let i = [rest.find("https://"), rest.find("http://")]
+        .into_iter()
+        .flatten()
+        .min()?;
+    Some(from + i)
+}
+
+/// Text with its bare URLs turned into links; the rest escaped, and in a
+/// right-to-left block with its Latin runs isolated.
+fn linkify(text: &str, rtl: bool) -> String {
+    let plain = |s: &str| {
+        if rtl {
+            isolate_ltr_runs(s)
+        } else {
+            escape_html(s)
+        }
+    };
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut at = 0;
+    while let Some(start) = find_url(text, at) {
+        let end = url_end(text, start);
+        let url = &text[start..end];
+        // "https://" alone, or nothing after the host: not a link.
+        if url.len() <= "https://".len() + 1 {
+            out.push_str(&plain(&text[at..end.max(start + 1)]));
+            at = end.max(start + 1);
+            continue;
+        }
+        out.push_str(&plain(&text[at..start]));
+        let u = escape_html(url);
+        out.push_str(&format!("<a href=\"{u}\" dir=\"ltr\">{u}</a>"));
+        at = end;
+    }
+    out.push_str(&plain(&text[at..]));
+    out
+}
+
 /// Render one block of markdown. `final_` is false while the block is
 /// still streaming.
 pub fn render_block(src: &str, final_: bool) -> Block {
     let dir = bidi::detect_markdown(src);
     let mut events: Vec<Event> = Vec::new();
     let mut code: Option<(String, String)> = None;
+    let mut in_link = 0usize;
+    // The parser splits text at would-be emphasis marks ("a_b" comes as
+    // three pieces); join neighbours so URLs and Latin runs stay whole.
+    let mut merged: Vec<Event> = Vec::new();
     for ev in Parser::new_ext(src, options()) {
+        match (merged.last_mut(), ev) {
+            (Some(Event::Text(prev)), Event::Text(t)) => {
+                let mut s = prev.to_string();
+                s.push_str(&t);
+                *prev = CowStr::from(s);
+            }
+            (_, ev) => merged.push(ev),
+        }
+    }
+    for ev in merged {
         match ev {
+            Event::Start(Tag::Link { .. }) => {
+                in_link += 1;
+                events.push(ev);
+            }
+            Event::End(TagEnd::Link) => {
+                in_link = in_link.saturating_sub(1);
+                events.push(ev);
+            }
             Event::Start(Tag::CodeBlock(kind)) => {
                 let lang = match kind {
                     CodeBlockKind::Fenced(l) => l.to_string(),
@@ -203,8 +295,22 @@ pub fn render_block(src: &str, final_: bool) -> Block {
                     body.push_str(&t);
                 }
             }
-            Event::Text(t) if dir == Dir::Rtl => {
-                events.push(Event::InlineHtml(CowStr::from(isolate_ltr_runs(&t))));
+            // Link text with no Persian in it ("!42", "#12", a URL) reads as
+            // one left-to-right unit inside a right-to-left line.
+            Event::Text(t) if in_link > 0 && dir == Dir::Rtl => {
+                let html = if t.chars().any(bidi::is_rtl_char) {
+                    isolate_ltr_runs(&t)
+                } else {
+                    format!("<bdi>{}</bdi>", escape_html(&t))
+                };
+                events.push(Event::InlineHtml(CowStr::from(html)));
+            }
+            Event::Text(t) if in_link > 0 => events.push(Event::Text(t)),
+            Event::Text(t) => {
+                events.push(Event::InlineHtml(CowStr::from(linkify(
+                    &t,
+                    dir == Dir::Rtl,
+                ))));
             }
             other => events.push(other),
         }
@@ -239,11 +345,7 @@ pub fn render_plain(text: &str) -> Vec<Block> {
         .filter(|p| !p.trim().is_empty())
         .map(|p| {
             let dir = bidi::detect(p);
-            let body = if dir == Dir::Rtl {
-                isolate_ltr_runs(p)
-            } else {
-                escape_html(p)
-            };
+            let body = linkify(p, dir == Dir::Rtl);
             Block {
                 html: format!("<p>{}</p>", body.replace('\n', "<br>")),
                 dir,
@@ -380,5 +482,37 @@ mod tests {
         assert_eq!(b[0].dir, Dir::Rtl);
         assert!(b[0].html.contains("<br>"));
         assert!(b[1].html.contains("&lt;b&gt;"));
+    }
+
+    #[test]
+    fn bare_urls_become_links() {
+        let b = render_block("لینک ساخت MR در گیت‌لب:\nhttps://gitlab.example.com/backend/app/-/merge_requests/new?merge_request%5Bsource_branch%5D=hotfix%2Frefresh_token_inactive.", true);
+        assert!(b.html.contains("<a href=\"https://gitlab.example.com/backend/app/-/merge_requests/new?merge_request%5Bsource_branch%5D=hotfix%2Frefresh_token_inactive\""), "{}", b.html);
+        let b = render_block("See https://github.com/o/r/pull/12), done", true);
+        assert!(
+            b.html.contains("href=\"https://github.com/o/r/pull/12\""),
+            "{}",
+            b.html
+        );
+        let b = render_block(
+            "[the PR](https://github.com/o/r/pull/12) and `https://x.y/z`",
+            true,
+        );
+        assert_eq!(b.html.matches("<a ").count(), 1, "{}", b.html);
+        let p = render_plain("open https://example.com/a_b_c please");
+        assert!(
+            p[0].html.contains("href=\"https://example.com/a_b_c\""),
+            "{}",
+            p[0].html
+        );
+    }
+
+    #[test]
+    fn link_text_is_isolated_in_rtl() {
+        let b = render_block(
+            "مرج ریکوئست [!42](https://gitlab.example.com/x/-/merge_requests/42) باز شد",
+            true,
+        );
+        assert!(b.html.contains("<bdi>!42</bdi>"), "{}", b.html);
     }
 }
