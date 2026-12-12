@@ -298,7 +298,12 @@ pub async fn git_diff(
             // New files git does not track yet.
             let untracked =
                 git(&root, &["ls-files", "--others", "--exclude-standard", "-z"]).await?;
-            for f in untracked.split('\0').filter(|f| !f.is_empty()).take(300) {
+            // One git process per file: stop at a sane count and size
+            // (a new vendored or generated folder can hold thousands).
+            for f in untracked.split('\0').filter(|f| !f.is_empty()).take(150) {
+                if text.len() > TOTAL_DIFF_LIMIT {
+                    break;
+                }
                 let o = run(
                     "git",
                     &root,

@@ -1,8 +1,10 @@
 //! Claude Code transcripts on disk: listing sessions and loading history.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use glaude_core::model::{ConvEvent, Item};
@@ -173,10 +175,20 @@ pub fn summarize(path: &Path) -> Option<SessionSummary> {
     })
 }
 
+/// Summaries by file, valid while the file's mtime and size are unchanged:
+/// the sidebar lists sessions every minute and after each turn, and reading
+/// head and tail of hundreds of transcripts each time adds up.
+type SummaryCache = HashMap<PathBuf, (u64, u64, Option<SessionSummary>)>;
+
+fn summary_cache() -> &'static Mutex<SummaryCache> {
+    static CACHE: OnceLock<Mutex<SummaryCache>> = OnceLock::new();
+    CACHE.get_or_init(Mutex::default)
+}
+
 /// All sessions under `<config>/projects`, newest first.
 pub fn list_sessions(config_dir: &Path, limit: usize) -> Vec<SessionSummary> {
     let root = config_dir.join("projects");
-    let mut files: Vec<(u64, PathBuf)> = Vec::new();
+    let mut files: Vec<(u64, u64, PathBuf)> = Vec::new();
     let Ok(dirs) = std::fs::read_dir(&root) else {
         return Vec::new();
     };
@@ -189,21 +201,36 @@ pub fn list_sessions(config_dir: &Path, limit: usize) -> Vec<SessionSummary> {
             if p.extension().and_then(|x| x.to_str()) != Some("jsonl") {
                 continue;
             }
-            let mtime = e
-                .metadata()
-                .ok()
+            let meta = e.metadata().ok();
+            let mtime = meta
+                .as_ref()
                 .and_then(|m| m.modified().ok())
                 .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_millis() as u64);
-            files.push((mtime, p));
+            let size = meta.map_or(0, |m| m.len());
+            files.push((mtime, size, p));
         }
     }
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
-    files
-        .into_iter()
-        .filter_map(|(_, p)| summarize(&p))
-        .take(limit)
-        .collect()
+    let mut cache = summary_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let mut out = Vec::new();
+    for (mtime, size, p) in files {
+        if out.len() >= limit {
+            break;
+        }
+        let summary = match cache.get(&p) {
+            Some((m, s, sum)) if *m == mtime && *s == size => sum.clone(),
+            _ => {
+                let sum = summarize(&p);
+                cache.insert(p, (mtime, size, sum.clone()));
+                sum
+            }
+        };
+        out.extend(summary);
+    }
+    // Forget files that are gone; the rest stays bounded by what is on disk.
+    cache.retain(|p, _| p.exists());
+    out
 }
 
 /// Find the transcript of a session id.

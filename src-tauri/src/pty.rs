@@ -15,6 +15,13 @@ use serde::Deserialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::State;
 
+/// A read this big means bulk output is flowing (see the send thread).
+const BULK_READ: usize = 4096;
+/// How long bulk output may collect before it is sent.
+const COALESCE_WAIT: std::time::Duration = std::time::Duration::from_millis(8);
+/// Largest message sent to the webview.
+const MAX_MESSAGE: usize = 256 * 1024;
+
 struct Pty {
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
@@ -196,6 +203,10 @@ pub fn pty_open(
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     let killer = child.clone_killer();
 
+    // Reads go through a small queue so a burst of output (a build log, `cat`
+    // of a big file) reaches the webview as a few large messages instead of
+    // thousands of tiny ones; a keystroke echo still goes out at once.
+    let (chunks_tx, chunks_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(256);
     std::thread::Builder::new()
         .name(format!("pty-read-{id}"))
         .spawn(move || {
@@ -204,13 +215,30 @@ pub fn pty_open(
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        if on_data
-                            .send(InvokeResponseBody::Raw(buf[..n].to_vec()))
-                            .is_err()
-                        {
+                        if chunks_tx.send(buf[..n].to_vec()).is_err() {
                             break;
                         }
                     }
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    std::thread::Builder::new()
+        .name(format!("pty-send-{id}"))
+        .spawn(move || {
+            while let Ok(mut data) = chunks_rx.recv() {
+                // Bulk output: give the shell a moment to produce more.
+                if data.len() >= BULK_READ {
+                    std::thread::sleep(COALESCE_WAIT);
+                }
+                while data.len() < MAX_MESSAGE {
+                    match chunks_rx.try_recv() {
+                        Ok(more) => data.extend_from_slice(&more),
+                        Err(_) => break,
+                    }
+                }
+                if on_data.send(InvokeResponseBody::Raw(data)).is_err() {
+                    break;
                 }
             }
         })

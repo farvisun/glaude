@@ -309,9 +309,16 @@ pub async fn task_output_file(path: String) -> Result<String, String> {
         return Err("Not a task output file".into());
     }
     tokio::task::spawn_blocking(move || {
-        let bytes = std::fs::read(&p).map_err(err)?;
-        let tail = bytes.len().saturating_sub(512 * 1024);
-        Ok(String::from_utf8_lossy(&bytes[tail..]).into_owned())
+        use std::io::{Read, Seek, SeekFrom};
+        // Only the tail is shown; the file can grow to gigabytes.
+        const TAIL: u64 = 512 * 1024;
+        let mut f = std::fs::File::open(&p).map_err(err)?;
+        let len = f.metadata().map_err(err)?.len();
+        f.seek(SeekFrom::Start(len.saturating_sub(TAIL)))
+            .map_err(err)?;
+        let mut bytes = Vec::with_capacity(TAIL.min(len) as usize);
+        f.read_to_end(&mut bytes).map_err(err)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     })
     .await
     .map_err(err)?
