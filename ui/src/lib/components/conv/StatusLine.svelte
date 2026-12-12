@@ -4,11 +4,13 @@
 	import type { Conversation } from "$lib/state/conversations.svelte";
 	import * as DropdownMenu from "$lib/components/ui/dropdown-menu";
 	import LimitBar from "./LimitBar.svelte";
-	import { basename, fmtCost, fmtDuration, fmtTokens } from "$lib/format";
+	import { basename, fmtClock, fmtCost, fmtTokens } from "$lib/format";
+	import { efforts } from "$lib/state/newconv";
 	import GitBranch from "@lucide/svelte/icons/git-branch";
 	import Folder from "@lucide/svelte/icons/folder";
 	import User from "@lucide/svelte/icons/user";
 	import Timer from "@lucide/svelte/icons/timer";
+	import Gauge from "@lucide/svelte/icons/gauge";
 	import PanelBottom from "@lucide/svelte/icons/panel-bottom";
 	import Shield from "@lucide/svelte/icons/shield";
 	import Check from "@lucide/svelte/icons/check";
@@ -26,12 +28,14 @@
 		modes,
 		onMode,
 		onModel,
+		onEffort,
 		scriptLine,
 	}: {
 		conv: Conversation;
 		modes: { value: string; label: string }[];
 		onMode: (mode: string) => void;
 		onModel: (model: string) => void;
+		onEffort: (effort: string) => void;
 		scriptLine?: string | null;
 	} = $props();
 
@@ -47,6 +51,18 @@
 	const ctxPct = $derived(s.contextUsed != null && s.contextWindow ? Math.round((s.contextUsed / s.contextWindow) * 100) : null);
 	const modeLabel = $derived(modes.find((m) => m.value === s.permissionMode)?.label ?? s.permissionMode ?? "");
 	const elapsed = $derived(conv.turnStartedAt ? Math.max(0, now - conv.turnStartedAt) : conv.lastTurnMs);
+
+	// Efforts the current model takes (from the session's model list), else
+	// the provider's usual ones.
+	const effortChoices = $derived.by(() => {
+		// Claude takes "max" only at launch (--effort), not as a session setting.
+		const all = efforts[conv.provider].filter((e) => e.value && !(conv.provider === "claude" && e.value === "max"));
+		const m = s.models?.find((x) => x.value === s.model || x.label === s.model);
+		if (!m?.efforts?.length) return all;
+		return m.efforts
+			.filter((v) => all.some((e) => e.value === v) || conv.provider !== "claude")
+			.map((v) => all.find((e) => e.value === v) ?? { value: v, label: v });
+	});
 
 	const active = $derived(proxies.byId(conv.proxyActive));
 	const fallback = $derived(proxies.defaultFor(conv));
@@ -71,12 +87,28 @@
 			</span>
 
 			<DropdownMenu.Root>
-				<DropdownMenu.Trigger class="hover:text-foreground">{s.model ?? "model"}{s.effort ? ` · ${s.effort}` : ""}</DropdownMenu.Trigger>
+				<DropdownMenu.Trigger class="hover:text-foreground">{s.model ?? "model"}</DropdownMenu.Trigger>
 				<DropdownMenu.Content align="start">
 					{#each s.models ?? [] as m (m.value)}
-						<DropdownMenu.Item onclick={() => onModel(m.value)}>{m.label}</DropdownMenu.Item>
+						<DropdownMenu.Item onclick={() => onModel(m.value)}>
+							<Check class={m.value === s.model || m.label === s.model ? "" : "invisible"} />{m.label}
+						</DropdownMenu.Item>
 					{:else}
 						<DropdownMenu.Item disabled>Model list loads when the session starts</DropdownMenu.Item>
+					{/each}
+				</DropdownMenu.Content>
+			</DropdownMenu.Root>
+
+			<DropdownMenu.Root>
+				<DropdownMenu.Trigger class="hover:text-foreground inline-flex items-center gap-1" title="Reasoning effort for the next messages"
+					><Gauge class="size-3" />{effortChoices.find((e) => e.value === s.effort)?.label ?? s.effort ?? "Effort"}</DropdownMenu.Trigger
+				>
+				<DropdownMenu.Content align="start">
+					<DropdownMenu.Label class="text-muted-foreground text-xs font-normal">Effort</DropdownMenu.Label>
+					{#each effortChoices as e (e.value)}
+						<DropdownMenu.Item onclick={() => onEffort(e.value)}>
+							<Check class={e.value === s.effort ? "" : "invisible"} />{e.label}
+						</DropdownMenu.Item>
 					{/each}
 				</DropdownMenu.Content>
 			</DropdownMenu.Root>
@@ -116,8 +148,8 @@
 
 			<span class="ms-auto inline-flex min-w-0 items-center gap-3 overflow-hidden">
 				{#if elapsed}
-					<span class="inline-flex items-center gap-1 {conv.turnStartedAt ? 'text-foreground' : ''}"
-						><Timer class="size-3" />{fmtDuration(elapsed)}</span
+					<span class="inline-flex items-center gap-1 tabular-nums {conv.turnStartedAt ? 'text-foreground' : ''}"
+						><Timer class="size-3" />{fmtClock(elapsed)}</span
 					>
 				{/if}
 				{#if s.gitBranch}<button

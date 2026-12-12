@@ -16,6 +16,10 @@
 	import Check from "@lucide/svelte/icons/check";
 	import XIcon from "@lucide/svelte/icons/x";
 	import Ban from "@lucide/svelte/icons/ban";
+	import ExternalLink from "@lucide/svelte/icons/external-link";
+	import { getContext } from "svelte";
+	import { slide } from "$lib/motion";
+	import { pathActions } from "$lib/state/open";
 
 	type ToolLike = Extract<Item, { kind: "tool" | "command" | "fileChange" }>;
 	let {
@@ -64,6 +68,23 @@
 		return { name, title: item.title, Icon: iconFor(item.name), output: item.output ?? "", diffs: item.diffs ?? [], input: item.input };
 	});
 
+	// The file a file tool wrote, edited or read, to open from the card.
+	const cwd = getContext<(() => string) | undefined>("conv-cwd");
+	const FILE_TOOLS = new Set(["write", "edit", "multiedit", "read", "notebookedit", "notebookread"]);
+	const filePath = $derived.by((): string | null => {
+		let p: string | undefined;
+		if (item.kind === "tool" && FILE_TOOLS.has(item.name.toLowerCase())) {
+			const inp = item.input as { file_path?: string; notebook_path?: string } | null;
+			p = inp?.file_path ?? inp?.notebook_path;
+		} else if (item.kind === "fileChange" && item.diffs.length === 1) p = item.diffs[0].path;
+		if (!p) return null;
+		if (/^(\/|[A-Za-z]:[\\/]|\\\\)/.test(p)) return p;
+		const base = cwd?.();
+		return base ? `${base.replace(/[\\/]+$/, "")}/${p}` : null;
+	});
+	const canOpen = $derived(!!filePath && item.status !== "error" && item.status !== "declined" && item.status !== "running" && item.status !== "pending");
+	const created = $derived(item.kind === "tool" && item.name === "Write");
+
 	const hasBody = $derived(!!view.output || view.diffs.length > 0 || view.input != null);
 	const exitCode = $derived(item.kind === "command" ? item.exitCode : undefined);
 </script>
@@ -100,6 +121,19 @@
 			{/if}
 		</span>
 	</button>
+	{#if canOpen && filePath}
+		<button
+			class="text-muted-foreground hover:text-foreground hover:bg-accent/50 ms-0.5 grid size-6 shrink-0 place-items-center rounded-md transition-opacity {created
+				? ''
+				: 'opacity-0 group-hover/tool:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100'}"
+			aria-label="Open {filePath}"
+			title="Open {filePath}"
+			onclick={(e) => {
+				e.stopPropagation();
+				void pathActions.primary({ abs: filePath, dir: false });
+			}}><ExternalLink class="size-3.5" /></button
+		>
+	{/if}
 	{#if task && (onOutput || onStop)}
 		<span class="text-muted-foreground flex shrink-0 items-center gap-2 ps-1 text-xs">
 			{#if onOutput}<button class="hover:text-foreground" onclick={() => onOutput?.(task.id)}>Output</button>{/if}
@@ -108,7 +142,7 @@
 	{/if}
 	</div>
 	{#if open}
-		<div class="flex flex-col gap-2 ps-7 pe-1 pt-1 pb-2">
+		<div class="flex flex-col gap-2 ps-7 pe-1 pt-1 pb-2" transition:slide={{ duration: 220 }}>
 			{#if view.diffs.length}
 				<DiffView diffs={view.diffs} />
 			{:else if view.input != null}
@@ -127,11 +161,14 @@
 		font-size: 11px;
 		line-height: 1;
 		font-variant-emoji: text;
-		animation: tool-blink 1s steps(1, end) infinite;
+		animation: tool-blink 1.2s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
 	}
 	@keyframes tool-blink {
-		50% {
-			opacity: 0.15;
+		from {
+			opacity: 1;
+		}
+		to {
+			opacity: 0.2;
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {

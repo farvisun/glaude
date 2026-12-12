@@ -2,6 +2,7 @@
 	// What a Claude session has loaded: context usage, MCP servers, skills,
 	// agents, hooks, memory files and the output style.
 	import * as Sheet from "$lib/components/ui/sheet";
+	import * as Dialog from "$lib/components/ui/dialog";
 	import * as Tabs from "$lib/components/ui/tabs";
 	import { Button } from "$lib/components/ui/button";
 	import { Switch } from "$lib/components/ui/switch";
@@ -467,15 +468,25 @@
 	{/if}
 {/snippet}
 
-<Sheet.Root bind:open={open.value}>
-	<Sheet.Content
-		side={narrow.current ? "bottom" : "right"}
-		class="{narrow.current ? 'h-[85vh]' : 'w-[30rem] sm:max-w-[30rem]'} flex flex-col gap-3 px-4 pb-4"
-	>
-		<Sheet.Header class="px-0 pb-0">
-			<Sheet.Title>Session</Sheet.Title>
-			<Sheet.Description class="truncate" dir="auto">{conv?.title ?? ""}</Sheet.Description>
-		</Sheet.Header>
-		{@render panel()}
-	</Sheet.Content>
-</Sheet.Root>
+<!-- A modal on wide windows, a bottom sheet on narrow ones. -->
+{#if narrow.current}
+	<Sheet.Root bind:open={open.value}>
+		<Sheet.Content side="bottom" class="flex h-[85vh] flex-col gap-3 px-4 pb-4">
+			<Sheet.Header class="px-0 pb-0">
+				<Sheet.Title>Session</Sheet.Title>
+				<Sheet.Description class="truncate" dir="auto">{conv?.title ?? ""}</Sheet.Description>
+			</Sheet.Header>
+			{@render panel()}
+		</Sheet.Content>
+	</Sheet.Root>
+{:else}
+	<Dialog.Root bind:open={open.value}>
+		<Dialog.Content class="flex h-[min(42rem,85vh)] flex-col gap-3 sm:max-w-2xl">
+			<Dialog.Header class="min-w-0 gap-1 pe-8">
+				<Dialog.Title>Session</Dialog.Title>
+				<Dialog.Description class="truncate" dir="auto">{conv?.title ?? ""}</Dialog.Description>
+			</Dialog.Header>
+			{@render panel()}
+		</Dialog.Content>
+	</Dialog.Root>
+{/if}

@@ -8,7 +8,7 @@
 	import Composer from "./Composer.svelte";
 	import StatusLine from "./StatusLine.svelte";
 	import TurnIndicator from "./TurnIndicator.svelte";
-	import { tick } from "svelte";
+	import { setContext, tick } from "svelte";
 	import { call } from "$lib/ipc";
 	import { ui } from "$lib/state/ui.svelte";
 	import { groupItems } from "$lib/state/group";
@@ -31,6 +31,7 @@
 	import ArrowDown from "@lucide/svelte/icons/arrow-down";
 	import ScanEye from "@lucide/svelte/icons/scan-eye";
 	import { untrack } from "svelte";
+	import { slide, swapIn, swapOut } from "$lib/motion";
 	import { prompts as saved, slugOf } from "$lib/state/prompts.svelte";
 	import { usePrompt } from "$lib/state/commands.svelte";
 
@@ -39,6 +40,8 @@
 	const chatIsland = $derived(themes.chat);
 
 	const conv = $derived(conversations.get(convId));
+	// Tool cards resolve relative file paths against the conversation folder.
+	setContext("conv-cwd", () => conv?.cwd ?? "");
 
 	// Optional: the user's own Claude statusline script, re-run (debounced)
 	// whenever the session or limits change.
@@ -140,10 +143,17 @@
 
 	let farFromBottom = $state(false);
 	let railFrame = 0;
+	// Follow new messages until the user scrolls up themselves. Content
+	// growing never moves scrollTop up, so only an upward move (wheel, drag,
+	// keys) lets go; coming back near the bottom follows again.
+	let lastTop = 0;
 	function onScroll() {
 		if (!scroller) return;
-		const gap = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-		atBottom = gap < 48;
+		const top = scroller.scrollTop;
+		const gap = scroller.scrollHeight - top - scroller.clientHeight;
+		if (gap < 48) atBottom = true;
+		else if (top < lastTop - 2) atBottom = false;
+		lastTop = top;
 		farFromBottom = gap > 400;
 		if (scroller.scrollTop < 1200) void showEarlier();
 		cancelAnimationFrame(railFrame);
@@ -160,11 +170,33 @@
 		if (!content || !scroller) return;
 		const s = scroller;
 		const ro = new ResizeObserver(() => {
-			if (atBottom) s.scrollTop = s.scrollHeight;
+			if (atBottom) pin();
 		});
 		ro.observe(content);
+		// The view itself shrinks too (composer grows, terminal panel opens).
+		ro.observe(s);
 		return () => ro.disconnect();
 	});
+	function pin() {
+		if (!scroller) return;
+		scroller.scrollTop = scroller.scrollHeight;
+		lastTop = scroller.scrollTop;
+	}
+	// A wheel or touch move up lets go at once, before the next pin.
+	function onWheel(e: WheelEvent) {
+		if (e.deltaY < 0 && scroller && scroller.scrollTop > 0) atBottom = false;
+	}
+	// New rows: stay on the newest one while following (also when a row is
+	// added without the content box resizing yet).
+	$effect(() => {
+		void view.main.length;
+		if (untrack(() => atBottom)) tick().then(pin);
+	});
+	/** Sending a message always goes back to the newest one. */
+	function follow() {
+		atBottom = true;
+		tick().then(pin);
+	}
 
 	$effect(() => {
 		if (active) tick().then(() => composer?.focus());
@@ -498,6 +530,8 @@
 				class="scrollbar-thin relative min-h-0 flex-1 overflow-y-auto"
 				bind:this={scroller}
 				onscroll={onScroll}
+				onwheel={onWheel}
+				ontouchmove={() => (atBottom = scroller ? scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48 : atBottom)}
 				onclick={onClick}
 				onmouseup={() => setTimeout(onSelectEnd, 0)}
 				onkeyup={(e) => e.shiftKey && onSelectEnd()}
@@ -515,7 +549,7 @@
 						}}><Quote class="size-3" /> Quote</button
 					>
 				{/if}
-				<div class="mx-auto flex max-w-(--msg-w) flex-col gap-(--row-gap) px-5 pt-6 pb-8" bind:this={content}>
+				<div class="mx-auto flex max-w-(--msg-w) flex-col gap-(--row-gap) px-5 pt-6 pb-4" bind:this={content}>
 					{#if conv.loading || conv.needsHistory}
 						<div class="flex flex-col gap-3">
 							{#each [0, 1, 2] as i (i)}
@@ -564,6 +598,7 @@
 							{#if turn}
 								{@const anchorId = lastId(row)}
 								{@const stat = conv.turnStats[anchorId]}
+								<div in:slide={{ duration: 240 }}>
 								<TurnFooter
 									{stat}
 									last={turn.last}
@@ -576,22 +611,31 @@
 									onReview={stat?.files.length ? () => void convActions.crossReview(conv, stat.files) : undefined}
 									onFiles={() => ui.openChanges(conv.cwd)}
 								/>
+								</div>
 							{/if}
 						</div>
 					{/each}
-					{#if conv.turn !== "idle" && conv.turn !== "waitingPermission"}
-						<TurnIndicator {conv} />
-					{:else if background.length}
-						<button
-							class="text-muted-foreground hover:text-foreground flex items-center gap-1.5 self-start text-[13px]"
-							onclick={() => {
-								prefs.progressPanel = true;
-								prefs.save();
-							}}
-						>
-							<Spark color={conv.provider === "codex" ? "var(--codex)" : "var(--claude)"} class="text-[14px]" />
-							{backgroundLabel} working in the background
-						</button>
+					<!-- One fixed-height slot for the working line, so the conversation
+					     never moves when it appears, changes or goes away. -->
+					{#if conv.items.length}
+						{@const slot = conv.turn !== "idle" && conv.turn !== "waitingPermission" ? "turn" : background.length ? "background" : "none"}
+						<div class="turn-slot -mt-1 grid h-6 shrink-0" aria-live="polite">
+							{#key slot}
+								<div class="col-start-1 row-start-1 min-w-0" in:swapIn={{ duration: 240 }} out:swapOut={{ duration: 180 }}>
+									{#if slot === "turn"}
+										<TurnIndicator {conv} />
+									{:else if slot === "background"}
+										<button
+											class="text-muted-foreground hover:text-foreground flex h-6 items-center gap-1.5 self-start text-[13px]"
+											onclick={() => prefs.set("progressPanel", true)}
+										>
+											<Spark color={conv.provider === "codex" ? "var(--codex)" : "var(--claude)"} class="text-[14px]" />
+											{backgroundLabel} working in the background
+										</button>
+									{/if}
+								</div>
+							{/key}
+						</div>
 					{/if}
 				</div>
 			</div>
@@ -614,11 +658,16 @@
 					running={conv.running}
 					slashCommands={["btw", ...(conv.session.slashCommands ?? []).filter((c) => c !== "btw")]}
 					placeholder={`Message ${providerLabel}`}
-					onSend={(text, attachments) =>
-						/^\/btw\b/.test(text) || !(conv.running || conv.queue.length)
+					onSend={(text, attachments) => {
+						follow();
+						return /^\/btw\b/.test(text) || !(conv.running || conv.queue.length)
 							? convActions.send(conv, text, attachments)
-							: convActions.enqueue(conv, text, attachments)}
-					onSteer={(text, attachments) => convActions.steer(conv, text, attachments)}
+							: convActions.enqueue(conv, text, attachments);
+					}}
+					onSteer={(text, attachments) => {
+						follow();
+						return convActions.steer(conv, text, attachments);
+					}}
 					getHistory={promptHistory}
 					savedPrompts={saved.forCwd(conv.cwd).map((p) => ({ id: p.id, slug: slugOf(p.name), name: p.name }))}
 					onPrompt={(id) => {
@@ -640,6 +689,7 @@
 				{scriptLine}
 				onMode={(m) => convActions.setMode(conv, m)}
 				onModel={(m) => convActions.setModel(conv, m)}
+				onEffort={(e) => convActions.setEffort(conv, e)}
 			/>
 		</div>
 	</div>

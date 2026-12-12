@@ -211,15 +211,43 @@
 		});
 	}
 
+	// Height in whole lines (the line height is fixed), so the last line is
+	// never cut off: scrollHeight is rounded and zoom makes it fractional.
+	const MAX_LINES = 10;
 	function autosize() {
 		if (!el) return;
+		const cs = getComputedStyle(el);
+		const lh = parseFloat(cs.lineHeight) || 28;
+		const pad = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
 		el.style.height = "auto";
-		el.style.height = Math.min(el.scrollHeight, 280) + "px";
+		const lines = Math.max(1, Math.round((el.scrollHeight - pad) / lh));
+		el.style.height = `${Math.min(lines, MAX_LINES) * lh + pad}px`;
+		el.style.overflowY = lines > MAX_LINES ? "auto" : "hidden";
 	}
 
 	$effect(() => {
 		void text;
+		void dir;
 		autosize();
+	});
+	// Wrapping changes with the width (window, panels, sidebar).
+	$effect(() => {
+		if (!el) return;
+		let w = el.clientWidth;
+		let frame = 0;
+		// Next frame: resizing inside the observer callback would loop.
+		const ro = new ResizeObserver(() => {
+			if (el && el.clientWidth !== w) {
+				w = el.clientWidth;
+				cancelAnimationFrame(frame);
+				frame = requestAnimationFrame(autosize);
+			}
+		});
+		ro.observe(el);
+		return () => {
+			ro.disconnect();
+			cancelAnimationFrame(frame);
+		};
 	});
 
 	export function focus() {
@@ -411,7 +439,7 @@
 			: prefs.sendKey === "mod-enter"
 				? `${placeholder} · ${isMac ? "⌘↵" : "Ctrl+↵"} to send`
 				: placeholder}
-		class="placeholder:text-muted-foreground block max-h-[280px] w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-[15px] leading-7 outline-none"
+		class="composer-input placeholder:text-muted-foreground scrollbar-thin block w-full resize-none bg-transparent px-3.5 pt-3 pb-1.5 text-[15px] outline-none"
 		oninput={() => {
 			caret = el?.selectionStart ?? text.length;
 			recall = null;
@@ -477,3 +505,11 @@
 		</div>
 	</div>
 </div>
+
+<style>
+	/* One fixed line height for Latin, Persian and emoji alike: autosize
+	   counts whole lines of it. */
+	.composer-input {
+		line-height: 28px;
+	}
+</style>
