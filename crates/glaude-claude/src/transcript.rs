@@ -75,6 +75,9 @@ fn prompt_text(v: &Value) -> Option<String> {
         _ => return None,
     };
     let t = text.trim();
+    if t.starts_with("<command-") {
+        return crate::translate::command_prompt(t).map(|c| c.chars().take(160).collect());
+    }
     if t.is_empty() || t.starts_with('<') || t.starts_with("Caveat:") {
         return None;
     }

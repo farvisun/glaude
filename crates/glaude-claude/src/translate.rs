@@ -777,6 +777,17 @@ impl Translator {
         }
         let uuid = s(v, "uuid").unwrap_or("").to_string();
         let content = msg.get("content").cloned().unwrap_or(Value::Null);
+        // Text the CLI injects (a skill's SKILL.md after the Skill tool) is
+        // marked isSynthetic in the live stream and isMeta in the transcript:
+        // not something the user wrote.
+        let is_result = matches!(&content, Value::Array(parts) if parts.iter().any(|p| s(p, "type") == Some("tool_result")));
+        if !is_result
+            && v.get("isSynthetic")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        {
+            return;
+        }
         let tool_use_result = v.get("tool_use_result").or_else(|| v.get("toolUseResult"));
         match &content {
             Value::Array(parts) if parts.iter().any(|p| s(p, "type") == Some("tool_result")) => {
@@ -889,10 +900,28 @@ impl Translator {
                     }
                     return;
                 }
-                if text.trim().is_empty()
-                    || text.starts_with("<command-")
-                    || text.starts_with("Caveat:")
-                {
+                // A typed slash command is stored as <command-name> tags. Live,
+                // the composer already shows what was typed; from history,
+                // show it as "/name args".
+                if text.starts_with("<command-") {
+                    if let Some(cmd) = command_prompt(&text).filter(|_| self.history) {
+                        let id = if uuid.is_empty() {
+                            self.next_id("user")
+                        } else {
+                            uuid
+                        };
+                        out.events.push(ConvEvent::Item {
+                            item: Item::User {
+                                id,
+                                blocks: render::render_plain(&cmd),
+                                attachments: Vec::new(),
+                                ts: s(v, "timestamp").map(str::to_string),
+                            },
+                        });
+                    }
+                    return;
+                }
+                if text.trim().is_empty() || text.starts_with("Caveat:") {
                     return;
                 }
                 let id = if uuid.is_empty() {
@@ -1457,6 +1486,29 @@ fn always_label(suggestions: &Value) -> Option<String> {
 }
 
 /// Output of a local slash command, wrapped in pseudo-XML by the CLI.
+fn tag_text<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = text.find(&open)? + open.len();
+    let end = text[start..].find(&close)? + start;
+    Some(text[start..end].trim())
+}
+
+/// "/name args" from a typed slash command's `<command-name>` and
+/// `<command-args>` tags.
+pub(crate) fn command_prompt(text: &str) -> Option<String> {
+    let name = tag_text(text, "command-name").filter(|n| !n.is_empty())?;
+    let name = if name.starts_with('/') {
+        name.to_string()
+    } else {
+        format!("/{name}")
+    };
+    match tag_text(text, "command-args").filter(|a| !a.is_empty()) {
+        Some(args) => Some(format!("{name} {args}")),
+        None => Some(name),
+    }
+}
+
 fn local_command(text: &str) -> Option<String> {
     for tag in ["local-command-stdout", "local-command-stderr"] {
         let open = format!("<{tag}>");
@@ -1663,6 +1715,32 @@ mod tests {
         let mut t = Translator::new("/p");
         let o = t.feed(&json!({"type": "control_request", "request_id": "h1", "request": {"subtype": "hook_callback"}}));
         assert_eq!(o.requests[0]["response"]["subtype"], "error");
+    }
+
+    #[test]
+    fn synthetic_skill_body_is_hidden() {
+        let mut t = Translator::new("/p");
+        let o = t.feed(&json!({"type": "user", "isSynthetic": true, "parent_tool_use_id": null, "message": {"role": "user", "content": [{"type": "text", "text": "Base directory for this skill: /s/hello\n\n# Hello skill"}]}}));
+        assert!(o.events.iter().all(|e| !matches!(
+            e,
+            ConvEvent::Item {
+                item: Item::User { .. }
+            }
+        )));
+    }
+
+    #[test]
+    fn slash_command_from_history_shows_as_prompt() {
+        let mut t = Translator::for_history("/p");
+        let o = t.feed(&json!({"type": "user", "uuid": "u1", "message": {"role": "user", "content": "<command-message>hello</command-message>\n<command-name>/hello</command-name>\n<command-args>world</command-args>"}}));
+        assert!(
+            matches!(&o.events[0], ConvEvent::Item { item: Item::User { blocks, .. } } if blocks[0].html.contains("/hello world"))
+        );
+        assert_eq!(
+            command_prompt("<command-name>/x</command-name><command-args></command-args>")
+                .as_deref(),
+            Some("/x")
+        );
     }
 
     #[test]
